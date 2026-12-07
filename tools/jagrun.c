@@ -127,7 +127,7 @@ int main(int argc, char** argv) {
 	u32 pad = 0;
 	int mode = MODE_BALANCED;
 	bool pal = false, states = false, list = false;
-	const char *bios = NULL, *dir = ".", *audio = NULL, *program = NULL, *ram = NULL;
+	const char *bios = NULL, *dir = ".", *audio = NULL, *program = NULL, *ram = NULL, *eeprom = NULL;
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "-f") && i + 1 < argc) {
 			frames = (unsigned) atoi(argv[++i]);
@@ -150,6 +150,8 @@ int main(int argc, char** argv) {
 			audio = argv[++i];
 		} else if (!strcmp(argv[i], "-r") && i + 1 < argc) {
 			ram = argv[++i];
+		} else if (!strcmp(argv[i], "-e") && i + 1 < argc) {
+			eeprom = argv[++i];
 		} else if (!strcmp(argv[i], "-k") && i + 1 < argc) {
 			sscanf(argv[++i], "%u:%x", &padFrame, &pad);
 		} else {
@@ -157,7 +159,7 @@ int main(int argc, char** argv) {
 		}
 	}
 	if (!program) {
-		fprintf(stderr, "usage: jagrun [-f frames] [-m exact|balanced|fast] [-p] [-b bios] [-s n] [-o dir] [-a file] [-k frame:pad] [-t] [-l] [-r file] program\n");
+		fprintf(stderr, "usage: jagrun [-f frames] [-m exact|balanced|fast] [-p] [-b bios] [-s n] [-o dir] [-a file] [-k frame:pad] [-t] [-l] [-r file] [-e file] program\n");
 		return 2;
 	}
 	size_t size, biosSize = 0;
@@ -180,6 +182,16 @@ int main(int argc, char** argv) {
 		return 1;
 	}
 	jagPower(pal, mode);
+	// The cartridge's EEPROM, as a frontend keeps it: its words high byte first.
+	size_t const saveSize = (size_t) jag.jerry.eeprom.words * 2;
+	if (eeprom) {
+		FILE* f = fopen(eeprom, "rb");
+		if (f) {
+			size_t const got = fread(jag.jerry.eeprom.data, 1, saveSize, f);
+			(void) got;
+			fclose(f);
+		}
+	}
 	FILE* sound = audio ? fopen(audio, "wb") : NULL;
 	void* state = states ? malloc(jagStateSize()) : NULL;
 	u64 hash = 0xcbf29ce484222325ull;
@@ -217,6 +229,13 @@ int main(int argc, char** argv) {
 		jag.dsp.go ? "running" : "stopped");
 	if (list) {
 		showList();
+	}
+	if (eeprom) {
+		FILE* f = fopen(eeprom, "wb");
+		if (f) {
+			fwrite(jag.jerry.eeprom.data, 1, saveSize, f);
+			fclose(f);
+		}
 	}
 	if (ram) {
 		FILE* f = fopen(ram, "wb");

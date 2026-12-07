@@ -40,6 +40,7 @@ PC is the second x86-64 machine.
 | The CD unit with its own ROM, 28 disc images (cue and bin), 50 seconds each, through the libretro core | The ROM reads, checks and starts every one; all 28 show their own logos, videos or title screens |
 | `riscfuzz`: the recompiler against the interpreter, on random programs with random interrupts, comparing the whole machine after each stretch | 4,000 rounds (6.8 million clock ticks) with no difference on x86-64 after the last change to the code; 40,000 rounds earlier |
 | The 64-bit ARM build, on a Raspberry Pi 5 and an RG353M handheld | `riscfuzz`: 2,000 rounds (3.4 million clock ticks) with no difference, and 6,000 more under qemu. Eight cartridges over 900 frames in all three modes, and 18 more over 600 frames in Balanced and Fast under qemu: every run the same picture and sound as the x86-64 build, on both machines. The libretro core with the CD unit's ROM, three discs over 3,000 frames: the same pictures as on x86-64, on both. `riscfuzz` on the handheld: 1,000 rounds with no difference |
+| The cartridge's EEPROM (the save) | 56 of the 93 read it in their first 25 seconds and 39 write it (a blank one is a first start). Started again with what they wrote, each reads it back, and none changes it |
 | Saving and loading a state every 60 frames | The same picture and sound as without, over 600 frames of 24 cartridges, in all three modes |
 | Exact against Balanced | Not the same frame for frame on cartridges: of four tried over 400 frames, one was. Exact has not been run over the whole library |
 
@@ -80,7 +81,8 @@ The build makes:
 - `build/jagrun`, which runs a program with no frontend: `jagrun -f 600 -m fast -s 100 -o frames
   game.j64` writes every hundredth frame as an image and prints a hash of the picture and sound.
   `-t` saves and loads a state every 60 frames, `-l` lists the display's registers and the object
-  list, `-r file` writes the RAM out at the end.
+  list, `-r file` writes the RAM out at the end, `-e file` reads the cartridge's EEPROM from the file
+  (if there is one) and writes it back at the end.
 - `build/riscfuzz`, the recompiler's check (`ctest` runs 2,000 rounds of it).
 - with `-DARQ_JAG_APP=ON`, the standalone app.
 

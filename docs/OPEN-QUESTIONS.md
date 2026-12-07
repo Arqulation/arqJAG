@@ -129,8 +129,13 @@ No test was run on a real console.
     (JOYSTICK bit 8) is set. For data received the code has F1A148 as the left word (entry 6), so
     one of the two is likely wrong about which ear a CD's sound comes out of.
 22. **The EEPROM** (a 93C46, 64 words) is clocked by any access to F14800-F14FFF and selected by
-    any to F15000-F15FFF, with its data in and out on bit 0 of the joystick register. Larger parts
-    (93C66, 93C86) are in the code but nothing chooses them.
+    any to F15000-F15FFF. Its data out is bit 0 of the joystick register. Its data in is D0 of a
+    write to F14800-F14FFF: a retail cartridge's routine writes each bit of a read command there
+    (8001, 0003, 0006, ... : the start bit, the opcode 10 and the address, each the value shifted
+    on by one) and then reads F14800 and the joystick register in turn for the word. A read of
+    F14800 clocks the EEPROM with the last bit written. (Data in was first taken from bit 0 of the
+    joystick register, which no cartridge's command ever reached: none was read.) Larger parts
+    (93C66, 93C86) are in the code but nothing chooses them. `src/jerry.c` (`eeClock`).
 23. **The second controller's** row select is taken as bits 7 to 4 in the reverse order of the
     first's.
 24. **Starting without the boot ROM.** The machine is left as the boot ROM, run here, leaves it

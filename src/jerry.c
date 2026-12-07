@@ -204,7 +204,7 @@ static void eeSelect(void) {
 
 static void eeClock(void) {
 	struct Eeprom* e = &J.eeprom;
-	u32 const in = J.joyOut & 1;
+	u32 const in = e->in;
 	switch (e->state) {
 	case EE_START:
 		if (in) {
@@ -384,6 +384,11 @@ void jerryWrite16(u32 a, u16 v, u16 mask, int who) {
 		return;
 	}
 	if (off >= 0x4800 && off < 0x5000) {
+		// The bit going in is D0 of what is written: a cartridge's own routine writes each bit of a
+		// command here (start bit, opcode, address), then reads here to clock the word out.
+		if (mask & 1) {
+			J.eeprom.in = v & 1;
+		}
 		eeClock();
 		return;
 	}
