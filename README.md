@@ -30,8 +30,8 @@ deterministic, and a state saved in one loads in the others.
 
 Everything below was run with no one at the controls: a program is started and left alone, and
 what is on the screen afterwards is looked at. Nothing has been played by hand, sound has not been
-listened to. The ARM machines used are a Raspberry Pi 5 and an Anbernic RG353M handheld; an AMD mini
-PC is the second x86-64 machine.
+listened to. The ARM machines used are a Raspberry Pi 5 and two handhelds, an Anbernic RG353M and a
+Retroid Pocket Nova; an AMD mini PC is the second x86-64 machine.
 
 | Check | Result |
 |---|---|
@@ -41,6 +41,7 @@ PC is the second x86-64 machine.
 | The CD unit with its own ROM, 28 disc images (cue and bin), 50 seconds each, through the libretro core | The ROM reads, checks and starts every one; all 28 show their own logos, videos or title screens |
 | `riscfuzz`: the recompiler against the interpreter, on random programs with random interrupts, comparing the whole machine after each stretch | 4,000 rounds (6.8 million clock ticks) with no difference on x86-64 after the last change to the code; 40,000 rounds earlier |
 | The 64-bit ARM build, on a Raspberry Pi 5 and an RG353M handheld | `riscfuzz`: 2,000 rounds (3.4 million clock ticks) with no difference, and 6,000 more under qemu. Eight cartridges over 900 frames in all three modes, and 18 more over 600 frames in Balanced and Fast under qemu: every run the same picture and sound as the x86-64 build, on both machines. The libretro core with the CD unit's ROM, three discs over 3,000 frames: the same pictures as on x86-64, on both. `riscfuzz` on the handheld: 2,000 rounds with no difference |
+| The 64-bit ARM build on a Retroid Pocket Nova | All 93 cartridges over 1,500 frames in Balanced and Fast: every run the same picture and sound as x86-64. Three discs through the libretro core over 3,000 frames: the same pictures. `riscfuzz`: 2,000 rounds with no difference |
 | The cartridge's EEPROM (the save) | 56 of the 93 read it in their first 25 seconds and 39 write it (a blank one is a first start). Started again with what they wrote, each reads it back, and none changes it |
 | Saving and loading a state every 60 frames | The same picture and sound as without, over 600 frames of 24 cartridges, in all three modes |
 | Exact against Balanced | Not the same frame for frame on cartridges: of four tried over 400 frames, one was. Exact has not been run over the whole library |
@@ -62,10 +63,16 @@ played:
 | RG353M (RK3566, Cortex-A55 at 1.8 GHz), otherwise idle | First 900 frames of the same eight | 56 to 90 | 59 to 92 | 89 to 188 |
 | RG353M | Frames 1,800 to 3,600 of the same eight | 45 to 83 | 46 to 82 | 80 to 158 |
 | RG353M, through the libretro core | First 3,000 frames of three discs | | | 104 to 146 |
+| Retroid Pocket Nova (SM8550), on its Cortex-X3 at 2.96 GHz | First 900 frames of the same eight | 407 to 689 | 422 to 693 | 765 to 1,359 |
+| Retroid Pocket Nova, Cortex-X3 | Frames 1,800 to 3,600 of the same eight | 311 to 643 | 327 to 636 | 596 to 1,084 |
+| Retroid Pocket Nova, on a Cortex-A715 at 2.8 GHz | First 900 frames of the same eight | 278 to 450 | 304 to 461 | 534 to 1,025 |
+| Retroid Pocket Nova, Cortex-A715 | Frames 1,800 to 3,600 of the same eight | 218 to 390 | 227 to 417 | 468 to 818 |
+| Retroid Pocket Nova, through the libretro core | First 3,000 frames of three discs, Cortex-X3 / A715 | | | 836 to 1,097 / 616 to 777 |
 
 On the RG353M Fast is above full speed for all eight cartridges, the slowest at 80 frames a second
-over its demo; Exact and Balanced are short of 60 on three of the eight there. A frontend's picture
-and sound cost more on top of these figures.
+over its demo; Exact and Balanced are short of 60 on three of the eight there. On the Nova's A715
+cores every mode is above 200 frames a second for all eight. A frontend's picture and sound cost
+more on top of these figures.
 
 ## Building
 
