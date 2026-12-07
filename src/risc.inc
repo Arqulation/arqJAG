@@ -202,7 +202,9 @@ static NOINLINE u32 RISC_NAME(LoadOut)(u32 a, u32 size) {
 	if (a >= 0x800000) {
 		RISC_NAME(Outside) = 1;
 	}
-	return size == 0 ? RISC_EXT_READ8(a) : size == 1 ? RISC_EXT_READ16(a) : RISC_EXT_READ32(a);
+	// A long's address leaves out its low two bits, as a word's leaves out its low bit
+	// (docs/OPEN-QUESTIONS.md, 30).
+	return size == 0 ? RISC_EXT_READ8(a) : size == 1 ? RISC_EXT_READ16(a) : RISC_EXT_READ32(a & ~3u);
 }
 
 static NOINLINE void RISC_NAME(StoreOut)(u32 a, u32 v, u32 size) {
@@ -216,7 +218,7 @@ static NOINLINE void RISC_NAME(StoreOut)(u32 a, u32 v, u32 size) {
 	} else if (size == 1) {
 		RISC_EXT_WRITE16(a, (u16) v);
 	} else {
-		RISC_EXT_WRITE32(a, v);
+		RISC_EXT_WRITE32(a & ~3u, v);
 	}
 }
 
@@ -645,14 +647,16 @@ void RISC_NAME(Exec)(u32 op) {
 		RISC_NAME(ZN)(res);
 		break;
 	case 56:  // NORMI
+		// How far right the value goes to bring its top bit to bit 23, an IEEE single's hidden bit
+		// (the manual). Programs' own conversions to floating point take it so.
 		s = REG(m);
 		res = 0;
 		if (s) {
-			while (!(s & 0xffc00000)) {
+			while (!(s & 0xff800000)) {
 				s <<= 1;
 				res--;
 			}
-			while (s & 0xff800000) {
+			while (s & 0xff000000) {
 				s >>= 1;
 				res++;
 			}

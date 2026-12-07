@@ -178,6 +178,15 @@ No test was run on a real console.
     `src/jag.c`). What a program says: a two-megabyte cartridge compares a long 200000 above
     where it sits with its own, and stops at once when it reads FFFF there. Nothing was
     measured on a console.
+30. **A RISC processor's long load or store outside its own space.** The manual says the address
+    of a LOAD or STORE "must be long-word aligned" and not what happens when it isn't. The code
+    leaves out its low two bits, as a word's low bit is left out (`LoadOut` and `StoreOut`,
+    `src/risc.inc`). What a program says: one cartridge's graphics processor loads a long from an
+    address two past a long boundary when it places its title screen. With the bits left out it
+    reads the first line of the display and the title sits on the screen; with them kept it reads
+    the last, puts the title below the display, and shows nothing more than its logo. A phrase load
+    or store is two such longs; whether one at an address that is not a phrase boundary takes the
+    phrase around it is not known. Nothing was measured on a console.
 
 ## The CD unit
 
@@ -186,34 +195,34 @@ header for the unit as remembered (it was not on the machine). The unit's ROM re
 of contents, checks a signature over it, and starts the disc's program only if all of it is right,
 so much of this is held to by that check; the rest is marked.
 
-30. **The cartridge space.** The unit's ROM copies itself to RAM and then expects the cartridge
+31. **The cartridge space.** The unit's ROM copies itself to RAM and then expects the cartridge
     space to show the cartridge in the unit's own slot. The code shows the ROM until the first
     write to BUTCH and the empty slot (FFFF) from then on (`jagRead16`, `src/jag.c`). What really
     makes the change is not known; a cartridge in the unit's slot is not emulated.
-31. **BUTCH's interrupt bits.** Bit 0 lets interrupts through; bits 1 to 6 enable the FIFO half
+32. **BUTCH's interrupt bits.** Bit 0 lets interrupts through; bits 1 to 6 enable the FIFO half
     full, a subcode frame, a subcode time match, room for a command, an answer waiting and a data
     error; bits 9 to 14 say which is waiting. This is the developer header's layout and the ROM
     uses it so. The interrupt goes to Jerry's external input. Guesses: an interrupt is also raised
     when a write enables one that is already waiting; reading BUTCH clears nothing.
-32. **The drive's commands and answers** are those the ROM and discs sent: 01 play a track, 02
+33. **The drive's commands and answers** are those the ROM and discs sent: 01 play a track, 02
     stop, 03 a session's first and last track and lead-out, 04 pause, 05 go on, 10 to 12 go to a
     minute, second and frame, 14 a session's tracks, 15 the mode, 18 spin up, 51 the volume, 54 the
     number of sessions, 70 the converter's mode. A session that isn't there answers 0400. The mode's
     low two bits are 1 for single speed and 2 for double, and bit 3 is CD-ROM data (the ROM's own
     mode routine makes it so). Guesses: every answer comes at once, with no seek time; the disc is
     under the head as soon as it is asked for; the answers to 04, 05, 18, 51 and 70 are from memory.
-33. **A disc's data as words.** The disc holds data with each pair of bytes swapped, so a long of
+34. **A disc's data as words.** The disc holds data with each pair of bytes swapped, so a long of
     data is two 16-bit samples; the first is a right-channel word and the second the left-channel
     word of the next sample. Every one of the 28 discs looked at has its header at an offset of 2
     in a sample of 4 bytes, the ROM's header reader builds its longs that way (entry 6), and the
     signature check passes only with the data read so. The code sends a sample as its left word
     and, half a sample later, its right (`cdEvent`, `src/cd.c`).
-34. **The FIFO** holds longs, each the right word of one sample and the left of the next; it is
+35. **The FIFO** holds longs, each the right word of one sample and the left of the next; it is
     sixteen deep and half full at eight, and a read at either DFFF24 or DFFF28 takes the oldest
     long (the ROM's read routine takes eight an interrupt, from the two addresses in turn, and
     needs each to be a whole long of data). Guesses: full, it loses its oldest long; empty, it
     reads as zero; bit 4 of I2CNTRL (something in the FIFO) is only read.
-35. **Sessions and the table of contents.** An image holds the two sessions' tracks one after
+36. **Sessions and the table of contents.** An image holds the two sessions' tracks one after
     another; on the disc the second session's start 11,400 sectors later (the first's lead-out of
     6,750, the second's lead-in of 4,500 and the pregap of 150). The code moves them there
     (`readToc`, `libretro/libretro.c`): the unit's ROM hashes the table of contents and compares it
@@ -221,6 +230,6 @@ so much of this is held to by that check; the rest is marked.
     one. Which track begins the second session comes from a cue sheet's `REM SESSION` lines, or
     failing those from the first track that begins with the header a second session's tracks have.
     Arqulators' disc reader does not give sessions itself. A CHD has not been tried.
-36. **Not done.** The subcode (its interrupts and data registers), data errors, the unit's own
+37. **Not done.** The subcode (its interrupts and data registers), data errors, the unit's own
     save memory (a serial EEPROM at BUTCH + 2C, which reads as nothing), a cartridge in the unit's
     slot, and seek and spin-up times.

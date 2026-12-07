@@ -9,6 +9,11 @@ work.
   (the README has the count). Those that show nothing, or the wrong thing, each need the work the
   others took: finding the instruction, the interrupt or the line of the display the program
   depends on. A few show their own fault screen, which is a program telling us what it saw.
+  What is left of the 93: one homebrew cartridge whose graphics processor, after three screens,
+  sets off blits of 32,767 pixels one after another (a length worked out by its own software
+  floating point, so an instruction it uses may still be wrong); three betas and demos that stay on
+  a text screen of their own (one with its sound processor stopped); and the cartridges that are
+  slow to show anything, whose 68000 runs from ROM at the speed open question 28 gives.
 - **Play them.** A picture after 25 seconds of no input says a program starts, not that it can be
   played through. Nothing has been played by hand, and sound has only been checked as "the same in
   every mode", not listened to.
