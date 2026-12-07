@@ -257,8 +257,48 @@ so much of this is held to by that check; the rest is marked.
     (`readToc`, `libretro/libretro.c`): the unit's ROM hashes the table of contents and compares it
     with a value signed in the disc's header, and with the tracks so placed the hash is the signed
     one. Which track begins the second session comes from a cue sheet's `REM SESSION` lines, or
-    failing those from the first track that begins with the header a second session's tracks have.
-    Arqulators' disc reader does not give sessions itself. A CHD has not been tried.
+    failing those from the first track whose header is the one the unit's ROM looks for: "ATRI"
+    sixteen times, then "ATARI APPROVED DATA HEADER ATRI " ending in a space (the ROM holds those
+    32 bytes). Other tracks, the first session's among them on some discs, have the same with "!"
+    in place of the space. On all 28 discs looked at, the first track with the ROM's text is the one
+    the sheet starts the second session with. Arqulators' disc reader does not give sessions
+    itself, and a CHD made by chdman 0.285 does not record them, so a CHD always takes the header
+    route. MAME has since added a session record to CHDs, which the disc reader does not yet read.
 39. **Not done.** The subcode (its interrupts and data registers), data errors, the unit's own
     save memory (a serial EEPROM at BUTCH + 2C, which reads as nothing), a cartridge in the unit's
     slot, and seek and spin-up times.
+
+## Cartridge images and what is on the cartridge
+
+40. **A cartridge image without its first 2000 bytes.** Some sets hold each cartridge twice, once
+    whole and once from 802000 on, without the boot ROM's check data and the header. The code
+    takes a file with no header of its own whose size is 2000 short of a power of two, or (from a
+    megabyte up) of a whole number of 20000-byte blocks, for one of these: it puts the file at
+    802000, makes a header saying 32-bit ROM and a start at 802000, and starts it without the boot
+    ROM, which would turn away the missing check data (`jagLoad`, `src/jag.c`). What the programs
+    say: of 186 such files in one aftermarket set, each the same bytes as the whole image from
+    2000 on, 177 give the same picture and sound as their whole images over 1,500 frames, four
+    more run with their timing a little apart, and two run where their whole images don't (43).
+    Two whole images start somewhere other than 802000, and a file without the header can't say
+    so; one of them shows nothing. One file is of a size no cartridge is and isn't taken for one.
+    Guesses: the start, and the ROM width the header gives.
+41. **A program linked to run from the cartridge.** An Atari linker absolute file or a COFF file
+    whose text is at 802000 or above is put into a cartridge made for it, behind a header with its
+    run address, and started without the boot ROM. A JagServer file whose length is 0 has its
+    code run to the end of the file. Both are what the files themselves hold (their text and data
+    sizes, their addresses, the bytes after the header); the six aftermarket programs in these
+    forms show their title screens.
+42. **Hardware a cartridge looks for at F16014.** 34 ports in one aftermarket set unpack themselves
+    into RAM and then test the cartridge. First they write 4004 and 1500 to C00000, write a long to
+    800000 and read C00000; if the long is there, they skip the next test. If not, they read the
+    long at 802000, write 12345 to F16014 (in Jerry's space) and read 802000 again: if it reads as
+    before, they go back to their start and unpack again, so they never get past it; if it has
+    changed, they write 543210 to F16014 and go on. So something on the cartridge, or on the flash
+    cartridge they were made for, changes what the cartridge reads after that write. Nothing found
+    says what that hardware is or what it shows, so it is not made, and these 34 stay in their loop.
+43. **A program that looks for a Skunkboard.** One demo writes the Skunkboard's commands to
+    C00000 and reads that address back, taking FF in its high byte as the answer it wants. On a
+    one-megabyte cartridge, C00000 is the cartridge's first word again (entry 29). The whole image
+    has the boot ROM's check data there and the demo shows nothing; the image without its first
+    2000 bytes has FFFF there and the demo runs. What a flash cartridge without a Skunkboard
+    answers at C00000 is not known.

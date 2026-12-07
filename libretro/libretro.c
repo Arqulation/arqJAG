@@ -220,10 +220,13 @@ static bool cueSessions(const char* path, u8* session) {
 	return found;
 }
 
-// Whether a track begins with the header that the tracks of a Jaguar disc's second session have:
-// "ATRI" sixteen times (each pair of bytes swapped, as the disc holds its data) within a sector or
-// two of the track's start.
+// Whether a track begins with the header of the track the CD unit starts from, the second session's
+// first: "ATRI" sixteen times and then the text the unit's ROM looks for, "ATARI APPROVED DATA
+// HEADER ATRI " (each pair of bytes swapped, as the disc holds its data), within a sector or two of
+// the track's start. Other tracks, in either session, may have the same but with "!" for the last
+// space, and are passed by (docs/OPEN-QUESTIONS.md, 38).
 static bool hasHeader(i32 lba) {
+	static const char text[] = "ATARI APPROVED DATA HEADER ATRI ";
 	enum { SECTORS = 4 };
 	static u8 near[SECTORS * 2352 + 96];
 	for (int i = 0; i < SECTORS; i++) {
@@ -235,7 +238,14 @@ static bool hasHeader(i32 lba) {
 	for (unsigned i = 0; i < SECTORS * 2352; i++) {
 		run = near[i] == "TAIR"[run & 3] ? run + 1 : near[i] == 'T';
 		if (run == 64) {
-			return true;
+			unsigned k = 0;
+			while (k < 32 && i + 1 + k < SECTORS * 2352 && near[i + 1 + k] == (u8) text[k ^ 1]) {
+				k++;
+			}
+			if (k == 32) {
+				return true;
+			}
+			run = 0;
 		}
 	}
 	return false;

@@ -25,6 +25,7 @@ u32 jagPads[2];
 static u8* program;
 static u32 programSize, programLoad;
 static u32 runAddress;
+static bool headerMade;  // the cartridge has a header made for it, with none of the boot ROM's check data
 
 static inline u32 be32(const u8* p) {
 	return (u32) p[0] << 24 | (u32) p[1] << 16 | (u32) p[2] << 8 | p[3];
@@ -220,6 +221,7 @@ static void unload(void) {
 	jagRomSize = 0;
 	romMask = 0xffffff;
 	programSize = 0;
+	headerMade = false;
 }
 
 static bool loadProgram(const u8* code, size_t have, u32 size, u32 load, u32 run) {
@@ -240,16 +242,43 @@ static bool loadProgram(const u8* code, size_t have, u32 size, u32 load, u32 run
 	return true;
 }
 
+// A program linked to run from the cartridge (its text at 802000 or above): a cartridge is made with
+// it at its address, behind a header made for it that gives its run address, as for a cartridge read
+// out without its first 2000 bytes.
+static bool loadCartridgeProgram(const u8* code, size_t have, u32 size, u32 load, u32 run) {
+	if (size > have) {
+		size = (u32) have;
+	}
+	if (!size || load < 0x802000 || load >= 0x800000 + JAG_ROM_MAX || size > 0x800000 + JAG_ROM_MAX - load) {
+		return false;
+	}
+	u32 const at = load - 0x800000;
+	jagRomSize = (at + size + 1) & ~1u;
+	jagRom = calloc(1, jagRomSize + 8);
+	if (!jagRom) {
+		jagRomSize = 0;
+		return false;
+	}
+	memset(jagRom, 0xff, at);
+	memcpy(jagRom + at, code, size);
+	u8 const header[8] = { 4, 4, 4, 4, (u8) (run >> 24), (u8) (run >> 16), (u8) (run >> 8), (u8) run };
+	memcpy(jagRom + 0x400, header, sizeof(header));
+	runAddress = run;
+	headerMade = true;
+	return true;
+}
+
 bool jagLoad(const u8* data, size_t size) {
 	unload();
 	if (!data || !size) {
 		runAddress = 0;
 		return true;
 	}
-	// An Atari linker absolute file: its text and data go to the address in its header.
+	// An Atari linker absolute file: its text and data go to the address in its header, in RAM or in
+	// the cartridge.
 	if (size > 0x24 && data[0] == 0x60 && data[1] == 0x1b) {
 		u32 const load = be32(data + 0x16);
-		return loadProgram(data + 0x24, size - 0x24, be32(data + 2) + be32(data + 6), load, load);
+		return (load >= 0x800000 ? loadCartridgeProgram : loadProgram)(data + 0x24, size - 0x24, be32(data + 2) + be32(data + 6), load, load);
 	}
 	// A COFF file: sizes, entry and text address in its optional header, the first section's place in
 	// the file in that section's header.
@@ -258,22 +287,30 @@ bool jagLoad(const u8* data, size_t size) {
 		if (at < 0x30 || at >= size) {
 			at = 0xa8;
 		}
-		return loadProgram(data + at, size - at, be32(data + 0x18) + be32(data + 0x1c), be32(data + 0x28), be32(data + 0x24));
+		u32 const load = be32(data + 0x28);
+		return (load >= 0x800000 ? loadCartridgeProgram : loadProgram)(data + at, size - at, be32(data + 0x18) + be32(data + 0x1c), load,
+			be32(data + 0x24));
 	}
-	// A debugging server's file.
+	// A debugging server's file: its length, when the header gives none, is the rest of the file.
 	if (size > 0x2e && !memcmp(data + 0x1c, "JAGR", 4)) {
-		return loadProgram(data + 0x2e, size - 0x2e, be32(data + 0x26), be32(data + 0x22), be32(data + 0x2a));
+		u32 const length = be32(data + 0x26);
+		return loadProgram(data + 0x2e, size - 0x2e, length ? length : (u32) (size - 0x2e), be32(data + 0x22), be32(data + 0x2a));
 	}
+	// A cartridge read out without its first 2000 bytes (the boot ROM's check data and the header) is
+	// that much short of a power of two, or from a megabyte up of a whole number of 20000-byte blocks
+	// (1.5 and 6 megabytes are made, and more with banks), and has no header of its own at 400: its
+	// code goes to 802000 behind a header made for it. This comes before the test for plain code,
+	// which one short of 100000 bytes would otherwise pass.
 	u32 const start = size >= 0x408 ? be32(data + 0x404) : 0;
-	bool const cartridge = size >= 0x100000 || (size >= 0x2000 && start >= 0x800000 && start < 0xe00000);
+	bool const headed = size >= 0x408 && data[0x400] == data[0x401] && data[0x400] == data[0x402] && data[0x400] == data[0x403] &&
+		start >= 0x800000 && start < 0xe00000;
+	size_t const whole = size + 0x2000;
+	bool const headerless = !headed && size >= 0x1e000 && (!(whole & (whole - 1)) || (whole >= 0x100000 && !(whole & 0x1ffff)));
+	bool const cartridge = headerless || size >= 0x100000 || (size >= 0x2000 && start >= 0x800000 && start < 0xe00000);
 	if (!cartridge) {
 		// Plain code, for 4000.
 		return loadProgram(data, size, (u32) size, 0x4000, 0x4000);
 	}
-	// A cartridge read out without its first 2000 bytes (the boot ROM's check data and the header) is
-	// that much short of a power of two: its code goes to 802000 behind a header made for it.
-	u32 const whole = (u32) size + 0x2000;
-	bool const headerless = size >= 0x1e000 && size < JAG_ROM_MAX && !(whole & (whole - 1));
 	u32 const skip = headerless ? 0x2000 : 0;
 	if (size + skip > JAG_ROM_MAX) {
 		size = JAG_ROM_MAX - skip;
@@ -291,6 +328,7 @@ bool jagLoad(const u8* data, size_t size) {
 		memset(jagRom, 0xff, skip);
 		memcpy(jagRom + 0x400, header, sizeof(header));
 		runAddress = 0x802000;
+		headerMade = true;
 		return true;
 	}
 	runAddress = start >= 0x800000 && start < 0xe00000 ? start : 0x802000;
@@ -340,9 +378,11 @@ void jagPower(bool pal, int mode) {
 	gpuPower();
 	dspPower();
 	// The boot ROM, when there is one and a cartridge for it to start (or nothing at all); otherwise
-	// the cartridge or program is started as the boot ROM would leave the machine.
+	// the cartridge or program is started as the boot ROM would leave the machine. A cartridge made
+	// here (from an image without its first 2000 bytes, or round a program linked to run from the
+	// cartridge) has none of the check data the boot ROM wants, so it is started the same way.
 	u32 stack, pc;
-	if (jagBios && !program) {
+	if (jagBios && !program && !headerMade) {
 		stack = be32(jagBios);
 		pc = be32(jagBios + 4);
 	} else {

@@ -21,8 +21,11 @@ work.
   played through. Nothing has been played by hand, and sound has only been checked as "the same in
   every mode", not listened to.
 - **The CD unit.** Its ROM reads a disc, checks it and starts it, and discs load and play their
-  own video. Left: the subcode, the unit's save memory, data errors, seek times, a cartridge in
-  the unit's slot, CHD images, more than one disc (`docs/OPEN-QUESTIONS.md`, entries 33 to 39).
+  own video, from cue sheets and from CHD images alike. Left: the subcode, the unit's save memory,
+  data errors, seek times, a cartridge in the unit's slot, more than one disc, and reading the
+  session record that newer CHDs carry (in Arqulators' disc reader; until then the core finds the
+  second session from the header the unit's ROM looks for) (`docs/OPEN-QUESTIONS.md`, entries 33
+  to 39).
 - **The boot ROM** runs to its end and starts a cartridge. Its check of the cartridge has only
   been run on images that pass it.
 - **Hardware tests.** The other open-source Jaguar emulator's tests include some 150 small test
@@ -30,6 +33,13 @@ work.
   processor, bus). Only the one that was already assembled was run here; the rest need a 68000
   assembler. They encode that emulator's expectations, so each failure is a question, not a verdict.
 - **Larger EEPROMs** and the few cartridges with extra hardware.
+- **Aftermarket cartridges.** The README has the count. Most of those that show nothing are 34
+  ports that test for hardware on their cartridge, answering at F16014, and start over without
+  it (open question 42); what that hardware does has to be found before it can be made. One demo
+  looks for a Skunkboard and needs to know what a flash cartridge answers at C00000 (43). Of the
+  images without their first 8 KB, one starts somewhere other than 802000, which nothing in the
+  file says, and one is of a size no cartridge is (40). The 14 programs left over have not been
+  looked into.
 - **Two consoles linked**, the team tap and the other controllers (rotary, analogue): not started.
 
 ## Accuracy

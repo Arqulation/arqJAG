@@ -39,6 +39,8 @@ Retroid Pocket Nova; an AMD mini PC is the second x86-64 machine.
 | The same 93 for 4,000 frames (about 67 seconds), in Balanced and in Fast, looking only at where each processor is at the end | Each in code of its own but for the development image's, and in Fast one cartridge's graphics processor: a minute in, it jumps into code of its own that it has not loaded yet, and stops. Balanced runs that cartridge on through its demo |
 | The boot ROM | Runs to its end and starts a cartridge |
 | The CD unit with its own ROM, 28 disc images (cue and bin), 50 seconds each, through the libretro core | The ROM reads, checks and starts every one; all 28 show their own logos, videos or title screens |
+| The same 28 discs as CHD images (made with chdman 0.285), 50 seconds each, through the libretro core | The same pictures as from their cue sheets, all 28. Such a CHD doesn't say where the second session begins; the core takes the track whose header is the one the CD unit's ROM looks for |
+| An aftermarket set on the Retroid Pocket Nova: 434 images (192 cartridge images, 186 of the same again without their first 8 KB, and 29 `.abs`, 21 `.cof` and 6 JagServer programs), 25 seconds each, started without the boot ROM | 331 show a picture at the end, the same 331 in Balanced and in Fast. Of the other 103: 68 are 34 ports, in both forms, that test for hardware on their cartridge and start over without it (`docs/OPEN-QUESTIONS.md`, 42); 2 are a demo looking for a Skunkboard (43); 2 are images without their first 8 KB that can't say how they start (40); and 31 are 14 programs not yet looked into, most showing a few colours at the end |
 | `riscfuzz`: the recompiler against the interpreter, on random programs with random interrupts, comparing the whole machine after each stretch | 4,000 rounds (6.8 million clock ticks) with no difference on x86-64 after the last change to the code; 40,000 rounds earlier |
 | The 64-bit ARM build, on a Raspberry Pi 5 and an RG353M handheld | `riscfuzz`: 2,000 rounds (3.4 million clock ticks) with no difference, and 6,000 more under qemu. Eight cartridges over 900 frames in all three modes, and 18 more over 600 frames in Balanced and Fast under qemu: every run the same picture and sound as the x86-64 build, on both machines. The libretro core with the CD unit's ROM, three discs over 3,000 frames: the same pictures as on x86-64, on both. `riscfuzz` on the handheld: 2,000 rounds with no difference |
 | The 64-bit ARM build on a Retroid Pocket Nova | All 93 cartridges over 1,500 frames in Balanced and Fast: every run the same picture and sound as x86-64. Three discs through the libretro core over 3,000 frames: the same pictures. `riscfuzz`: 2,000 rounds with no difference |
@@ -46,8 +48,8 @@ Retroid Pocket Nova; an AMD mini PC is the second x86-64 machine.
 | Saving and loading a state every 60 frames | The same picture and sound as without, over 600 frames of 24 cartridges, in all three modes |
 | Exact against Balanced | Not the same frame for frame on cartridges: of four tried over 400 frames, one was. Exact has not been run over the whole library |
 
-Not run: the same library in its other file forms, the aftermarket cartridges, CHD disc images,
-and anything past the first minute or two of a program.
+Not run: the retail library in its other file forms, and anything past the first minute or two of
+a program.
 
 Speed, on one core, in frames a second (the console shows 60), with no picture shown or sound
 played:
@@ -96,8 +98,9 @@ The build makes:
 
 ## The libretro core
 
-It opens cartridges (`.j64`, `.jag`, `.rom`, `.bin`), programs for RAM (`.abs`, `.cof`, `.prg` and
-JagServer files) and Jaguar CD discs (`.cue`, `.chd`). The system folder may hold:
+It opens cartridges (`.j64`, `.jag`, `.rom`, `.bin`, whole or without their first 8 KB), programs
+(`.abs`, `.cof`, `.prg` and JagServer files, for RAM or linked to run from the cartridge) and
+Jaguar CD discs (`.cue`, `.chd`). The system folder may hold:
 
 | File | What it is |
 |---|---|
