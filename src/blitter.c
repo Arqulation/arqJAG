@@ -1,0 +1,386 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+// Tom's blitter: two address generators (A1 with fractions and clipping, A2 with a mask), an inner
+// loop along a line of pixels and an outer loop of lines, and between them a data path of source,
+// destination and pattern data, a logic function, comparators that stop a pixel being written,
+// Z buffering and Gouraud shading.
+//
+// A blit is done whole when the command register is written, a pixel at a time whichever mode the
+// generators are in: phrase mode's result is what its pixels come to, with the pointer left at the
+// phrase after the last one written and the shading and Z values stepped once a phrase. For the time
+// it would have taken the blitter reads as busy and the 68000, which is below it on the bus, is kept
+// off; the graphics processor is above it (the manual's order of bus priority) and goes on running,
+// and the blitter's interrupt comes when the time is up.
+
+#include "jag.h"
+
+#define B jag.blit
+
+enum {
+	A1_BASE, A1_FLAGS, A1_CLIP, A1_PIXEL, A1_STEP, A1_FSTEP, A1_FPIXEL, A1_INC, A1_FINC, A2_BASE, A2_FLAGS, A2_MASK,
+	A2_PIXEL, A2_STEP, B_CMD, B_COUNT, B_SRCD, B_DSTD = 18, B_DSTZ = 20, B_SRCZ1 = 22, B_SRCZ2 = 24, B_PATD = 26, B_IINC = 28,
+	B_ZINC, B_STOP, B_I3, B_I2, B_I1, B_I0, B_Z3, B_Z2, B_Z1, B_Z0,
+};
+enum {
+	SRCEN = 1 << 0, SRCENZ = 1 << 1, SRCENX = 1 << 2, DSTEN = 1 << 3, DSTENZ = 1 << 4, DSTWRZ = 1 << 5, CLIP_A1 = 1 << 6,
+	UPDA1F = 1 << 8, UPDA1 = 1 << 9, UPDA2 = 1 << 10, DSTA2 = 1 << 11, GOURD = 1 << 12, GOURZ = 1 << 13, TOPBEN = 1 << 14,
+	TOPNEN = 1 << 15, PATDSEL = 1 << 16, ADDDSEL = 1 << 17, CMPDST = 1 << 25, BCOMPEN = 1 << 26, DCOMPEN = 1 << 27,
+	BKGWREN = 1 << 28, SRCSHADE = 1 << 30,
+};
+
+// An address generator: its window and how its pointer moves.
+struct Gen {
+	u32 base, width, depth, bpp, stride, zoffs, xadd;
+	bool xsub, ysub, masked;
+	i32 maskX, maskY;
+	i32 x, y;  // the pointer, 16.16
+};
+
+static void genSetup(struct Gen* g, u32 base, u32 flags, u32 pixel, u32 fraction) {
+	static const u8 strides[4] = { 1, 2, 4, 3 };
+	g->base = base & 0xfffff8;
+	g->stride = strides[flags & 3];
+	g->depth = flags >> 3 & 7;
+	if (g->depth > 5) {
+		g->depth = 5;
+	}
+	g->bpp = 1u << g->depth;
+	g->zoffs = flags >> 6 & 7;
+	// The width is a floating point number: two bits after the point, a four-bit exponent.
+	g->width = ((4 | (flags >> 9 & 3)) << (flags >> 11 & 15)) >> 2;
+	g->xadd = flags >> 16 & 3;
+	g->xsub = flags >> 19 & 1;
+	g->ysub = flags >> 20 & 1;
+	g->masked = false;
+	g->x = (i32) ((pixel & 0xffff) << 16 | (fraction & 0xffff));
+	g->y = (i32) ((pixel >> 16) << 16 | fraction >> 16);
+}
+
+// The pointer's place in memory: its phrase's address, and the bit of the phrase its pixel starts at.
+static inline u32 genAddress(const struct Gen* g, u32* bit) {
+	// The manual: X is an unsigned 16 bits (a clear done as one long line goes past 32767), and of Y
+	// only 12 bits are used, unsigned, the higher ones ignored. A line "above" the window is so one far
+	// below it: a cartridge draws spans at Y of -600 and on, which must not come out below the
+	// window's base, where they would run through Tom's registers at the top of memory.
+	i32 x = (i32) ((u32) g->x >> 16), y = g->y >> 16;
+	if (g->masked) {
+		x &= g->maskX;
+		y &= g->maskY;
+	}
+	y &= 0xfff;
+	i64 const offset = ((i64) y * (i32) g->width + x) * (i32) g->bpp;
+	*bit = (u32) offset & 63;
+	return (u32) (g->base + (offset >> 6) * 8 * g->stride) & 0xffffff;
+}
+
+static inline u32 bus8(u32 a) {
+	a &= 0xffffff;
+	return a < JAG_RAM_SIZE ? jag.ram[a] : jagRead8(a, WHO_BLIT);
+}
+
+static inline u32 bus16(u32 a) {
+	u32 const at = a & 0xffffff;
+	if (LIKELY(at + 1 < JAG_RAM_SIZE)) {
+		return (u32) jag.ram[at] << 8 | jag.ram[at + 1];
+	}
+	return bus8(a) << 8 | bus8(a + 1);
+}
+
+static inline void bus8w(u32 a, u32 v) {
+	a &= 0xffffff;
+	if (a < JAG_RAM_SIZE) {
+		jag.ram[a] = (u8) v;
+	} else {
+		jagWrite8(a, (u8) v, WHO_BLIT);
+	}
+}
+
+static inline void bus16w(u32 a, u32 v) {
+	u32 const at = a & 0xffffff;
+	if (LIKELY(at + 1 < JAG_RAM_SIZE)) {
+		jag.ram[at] = (u8) (v >> 8);
+		jag.ram[at + 1] = (u8) v;
+		return;
+	}
+	bus8w(a, v >> 8);
+	bus8w(a + 1, v);
+}
+
+static inline u32 pixelRead(u32 a, u32 bit, u32 depth) {
+	a += bit >> 3;
+	switch (depth) {
+	case 3: return bus8(a);
+	case 4: return bus16(a);
+	case 5: return bus16(a) << 16 | bus16(a + 2);
+	default: {
+		u32 const bpp = 1u << depth;
+		return bus8(a) >> (8 - bpp - (bit & 7)) & ((1u << bpp) - 1);
+	}
+	}
+}
+
+static inline void pixelWrite(u32 a, u32 bit, u32 depth, u32 v) {
+	a += bit >> 3;
+	switch (depth) {
+	case 3: bus8w(a, v); break;
+	case 4: bus16w(a, v); break;
+	case 5: bus16w(a, v >> 16); bus16w(a + 2, v); break;
+	default: {
+		u32 const bpp = 1u << depth, shift = 8 - bpp - (bit & 7), mask = ((1u << bpp) - 1) << shift;
+		bus8w(a, (bus8(a) & ~mask) | (v << shift & mask));
+		break;
+	}
+	}
+}
+
+static inline u32 saturate(i32 v, i32 high) {
+	return (u32) (v < 0 ? 0 : v > high ? high : v);
+}
+
+// Source and destination added: the source's intensity and its two colour fields are signed offsets,
+// each stopping at its ends.
+static inline u32 addPixels(u32 s, u32 d, u32 depth) {
+	if (depth == 4) {
+		u32 const y = saturate((i32) (d & 0xff) + (i8) s, 0xff);
+		u32 const low = saturate((i32) (d >> 8 & 15) + ((i32) (s << 20) >> 28), 15);
+		u32 const high = saturate((i32) (d >> 12 & 15) + ((i32) (s << 16) >> 28), 15);
+		return high << 12 | low << 8 | y;
+	}
+	if (depth == 3) {
+		return saturate((i32) d + (i8) s, 0xff);
+	}
+	return s + d;
+}
+
+// The intensities and the Z values of the four pixels of a phrase moved on by their increments. An
+// intensity is the low byte of its pixel in the pattern data with its fraction in the source data;
+// what it carries goes into the rest of the pixel only where the two carry enables say.
+static void stepLanes(u32 cmd) {
+	if (cmd & GOURD) {
+		u32 const inc = B.reg[B_IINC];
+		u64 pat = 0, frac = 0;
+		for (int lane = 0; lane < 4; lane++) {
+			u32 const pix = (u32) (B.patd >> (16 * lane)) & 0xffff;
+			u32 const low = ((pix & 0xff) << 16 | ((u32) (B.srcd >> (16 * lane)) & 0xffff)) + (inc & 0xffffff);
+			u32 const mid = (pix >> 8 & 15) + (inc >> 24 & 15) + (cmd & TOPBEN ? low >> 24 : 0);
+			u32 const top = (pix >> 12) + (inc >> 28) + (cmd & TOPNEN ? mid >> 4 : 0);
+			pat |= (u64) ((top & 15) << 12 | (mid & 15) << 8 | (low >> 16 & 0xff)) << (16 * lane);
+			frac |= (u64) (low & 0xffff) << (16 * lane);
+		}
+		B.patd = pat;
+		B.srcd = frac;
+	}
+	if (cmd & GOURZ) {
+		u64 whole = 0, frac = 0;
+		for (int lane = 0; lane < 4; lane++) {
+			u32 const z = (((u32) (B.srcz1 >> (16 * lane)) & 0xffff) << 16 | ((u32) (B.srcz2 >> (16 * lane)) & 0xffff)) + B.reg[B_ZINC];
+			whole |= (u64) (z >> 16) << (16 * lane);
+			frac |= (u64) (z & 0xffff) << (16 * lane);
+		}
+		B.srcz1 = whole;
+		B.srcz2 = frac;
+	}
+}
+
+static void blit(int who) {
+	u32 const cmd = B.reg[B_CMD];
+	struct Gen a1, a2;
+	genSetup(&a1, B.reg[A1_BASE], B.reg[A1_FLAGS], B.reg[A1_PIXEL], B.reg[A1_FPIXEL]);
+	genSetup(&a2, B.reg[A2_BASE], B.reg[A2_FLAGS], B.reg[A2_PIXEL], 0);
+	a2.masked = B.reg[A2_FLAGS] >> 15 & 1;
+	a2.maskX = (i32) (B.reg[A2_MASK] & 0xffff);
+	a2.maskY = (i32) (B.reg[A2_MASK] >> 16);
+	struct Gen* const dst = cmd & DSTA2 ? &a2 : &a1;
+	struct Gen* const src = cmd & DSTA2 ? &a1 : &a2;
+	// A1's increment, for its add-the-increment mode; A2 has none. Its Y moves a line with each pixel
+	// only as A1's control says, for both generators.
+	i32 const incX = (i32) ((B.reg[A1_INC] & 0xffff) << 16 | (B.reg[A1_FINC] & 0xffff));
+	i32 const incY = (i32) ((B.reg[A1_INC] >> 16) << 16 | B.reg[A1_FINC] >> 16);
+	bool const yadd = B.reg[A1_FLAGS] >> 18 & 1;
+	i32 const clipW = (i32) (B.reg[A1_CLIP] & 0x7fff), clipH = (i32) (B.reg[A1_CLIP] >> 16 & 0x7fff);
+	bool const phrase = dst->xadd == 0;
+	u32 const perPhrase = 64 >> dst->depth, dmask = dst->depth == 5 ? 0xffffffffu : (1u << dst->bpp) - 1;
+	u32 const smask = src->depth == 5 ? 0xffffffffu : (1u << src->bpp) - 1;
+	u32 const zmode = dst->depth == 4 ? cmd >> 18 & 7 : 0, lfu = cmd >> 21 & 15;
+	i32 const shade = (i8) (B.reg[B_IINC] >> 16);
+	u32 const inner = B.reg[B_COUNT] & 0xffff;
+	u32 outer = B.reg[B_COUNT] >> 16;
+	if (!outer) {
+		outer = 0x10000;
+	}
+	// What a step of the inner loop costs: two ticks (a memory cycle on a page of the RAM already open)
+	// for its write and for each of its reads.
+	u32 const cycle = 2 + 2 * (!!(cmd & SRCEN) + !!(cmd & DSTEN) + !!(cmd & SRCENZ) + !!(cmd & DSTENZ) + !!(cmd & DSTWRZ));
+	u64 ticks = 0, budget = 1u << 24;
+	for (; outer && budget; outer--) {
+		// A count of zero is one step of the loop: a pixel, or what is left of a phrase.
+		u32 count = inner;
+		if (!count) {
+			count = phrase ? perPhrase - ((u32) (dst->x >> 16) & (perPhrase - 1)) : 1;
+		}
+		ticks += 4;
+		for (; count && budget; count--, budget--) {
+			u32 dbit, sbit = 0, saddr = 0;
+			u32 const daddr = genAddress(dst, &dbit);
+			u32 const dx = (u32) (dst->x >> 16) & (perPhrase - 1);
+			// Where this pixel's data is in the 64-bit registers: its place in the phrase, or the
+			// bottom of the register for a generator going a pixel at a time.
+			u32 const shift = phrase ? 64 - dst->bpp * (dx + 1) : 0, lane = phrase ? 3 - (dx & 3) : 0;
+			u32 s, d;
+			if (cmd & SRCEN) {
+				saddr = genAddress(src, &sbit);
+				s = pixelRead(saddr, sbit, src->depth);
+			} else {
+				s = (u32) (B.srcd >> shift) & dmask;
+			}
+			d = cmd & DSTEN ? pixelRead(daddr, dbit, dst->depth) : (u32) (B.dstd >> shift) & dmask;
+			u32 const pat = (u32) (B.patd >> shift) & dmask;
+			u32 sz = 0, dz = 0;
+			if (dst->depth == 4) {
+				sz = (cmd & (SRCEN | SRCENZ)) == (SRCEN | SRCENZ) ? bus16(saddr + src->zoffs * 8 + (sbit >> 3)) : (u32) (B.srcz1 >> (16 * lane)) & 0xffff;
+				dz = cmd & DSTENZ ? bus16(daddr + dst->zoffs * 8 + (dbit >> 3)) : (u32) (B.dstz >> (16 * lane)) & 0xffff;
+			}
+			// What stops the pixel being written.
+			bool inhibit = false;
+			if (cmd & BCOMPEN) {
+				inhibit = !(s & 1);
+			}
+			if (cmd & DCOMPEN) {
+				inhibit |= cmd & CMPDST ? d == pat : s == (pat & smask);
+			}
+			if (zmode) {
+				inhibit |= (zmode & 1 && sz < dz) || (zmode & 2 && sz == dz) || (zmode & 4 && sz > dz);
+			}
+			if (cmd & CLIP_A1) {
+				i32 const x = a1.x >> 16, y = a1.y >> 16;
+				inhibit |= x < 0 || x >= clipW || y < 0 || y >= clipH;
+			}
+			if (!inhibit) {
+				u32 w;
+				if (cmd & SRCSHADE) {
+					s = (s & ~0xffu) | saturate((i32) (s & 0xff) + shade, 0xff);
+				}
+				if (cmd & PATDSEL) {
+					w = pat;
+				} else if (cmd & ADDDSEL) {
+					w = addPixels(s, d, dst->depth);
+				} else {
+					w = (lfu & 1 ? ~s & ~d : 0) | (lfu & 2 ? ~s & d : 0) | (lfu & 4 ? s & ~d : 0) | (lfu & 8 ? s & d : 0);
+				}
+				pixelWrite(daddr, dbit, dst->depth, w & dmask);
+				if (cmd & DSTWRZ && dst->depth == 4) {
+					bus16w(daddr + dst->zoffs * 8 + (dbit >> 3), sz);
+				}
+			} else if (cmd & BKGWREN) {
+				pixelWrite(daddr, dbit, dst->depth, d);
+				if (cmd & DSTWRZ && dst->depth == 4) {
+					bus16w(daddr + dst->zoffs * 8 + (dbit >> 3), dz);
+				}
+			}
+			// The pointers move on.
+			if (a1.xadd == 3) {
+				a1.x += incX;
+				a1.y += incY;
+			} else if (a1.xadd != 2) {
+				a1.x += a1.xsub && a1.xadd == 1 ? -0x10000 : 0x10000;
+			}
+			if (a2.xadd < 2) {
+				a2.x += a2.xsub && a2.xadd == 1 ? -0x10000 : 0x10000;
+			}
+			if (yadd) {
+				if (a1.xadd != 3) {
+					a1.y += a1.ysub ? -0x10000 : 0x10000;
+				}
+				a2.y += a2.ysub ? -0x10000 : 0x10000;
+			}
+			if (!phrase || dx == perPhrase - 1 || count == 1) {
+				stepLanes(cmd);
+				ticks += cycle;
+			}
+		}
+		// A generator going a phrase at a time is left at the start of the next phrase.
+		if (a1.xadd == 0) {
+			u32 const per = 64 >> a1.depth;
+			a1.x = (i32) (((u32) a1.x + ((per - 1) << 16)) & ~((per << 16) - 1));
+		}
+		if (a2.xadd == 0) {
+			u32 const per = 64 >> a2.depth;
+			a2.x = (i32) (((u32) a2.x + ((per - 1) << 16)) & ~((per << 16) - 1));
+		}
+		// Between lines the steps are added.
+		if (cmd & UPDA1F) {
+			a1.x += (i32) (B.reg[A1_FSTEP] & 0xffff);
+			a1.y += (i32) (B.reg[A1_FSTEP] >> 16);
+		}
+		if (cmd & UPDA1) {
+			a1.x += (i32) ((B.reg[A1_STEP] & 0xffff) << 16);
+			a1.y += (i32) ((B.reg[A1_STEP] >> 16) << 16);
+		}
+		if (cmd & UPDA2) {
+			a2.x += (i32) ((B.reg[A2_STEP] & 0xffff) << 16);
+			a2.y += (i32) ((B.reg[A2_STEP] >> 16) << 16);
+		}
+	}
+	// The pointers are left where the blit took them.
+	B.reg[A1_PIXEL] = ((u32) a1.y & 0xffff0000) | (u32) a1.x >> 16;
+	B.reg[A1_FPIXEL] = ((u32) a1.y & 0xffff) << 16 | ((u32) a1.x & 0xffff);
+	B.reg[A2_PIXEL] = ((u32) a2.y & 0xffff0000) | (u32) a2.x >> 16;
+	if (ticks > 0x400000) {
+		ticks = 0x400000;
+	}
+	// Busy from where its starter's clock stands, or from the end of a blit not yet over.
+	u64 const start = jagTime(who);
+	B.busyUntil = (B.busyUntil > start ? B.busyUntil : start) + ticks;
+	jagStall((u32) ticks);
+	jagSchedule(EV_BLIT, B.busyUntil);
+}
+
+void blitEvent(void) {
+	gpuInterrupt(GPU_INT_BLITTER);
+}
+
+u32 blitRead32(u32 a, int who) {
+	switch ((a - 0xf02200) >> 2) {
+	// The pointers are read where the flags and the mask are written (one of Tom's listed faults), and
+	// here at their own addresses too.
+	case A1_FLAGS:
+	case A1_PIXEL:
+		return B.reg[A1_PIXEL];
+	case A1_FPIXEL: return B.reg[A1_FPIXEL];
+	case A2_MASK:
+	case A2_PIXEL:
+		return B.reg[A2_PIXEL];
+	case B_CMD: return jagTime(who) >= B.busyUntil;  // bit 0: idle
+	default: return 0;
+	}
+}
+
+// An intensity or a Z value of one of a phrase's four pixels: its whole part and its fraction go to
+// that pixel's place in two of the data registers.
+static inline void setLane(u64* whole, u64 wholeMask, u64* fraction, u32 lane, u32 v) {
+	*whole = (*whole & ~(wholeMask << (16 * lane))) | (u64) (v >> 16 & wholeMask) << (16 * lane);
+	*fraction = (*fraction & ~(0xffffull << (16 * lane))) | (u64) (v & 0xffff) << (16 * lane);
+}
+
+void blitWrite32(u32 a, u32 v, int who) {
+	u32 const reg = (a - 0xf02200) >> 2;
+	if (reg >= sizeof(B.reg) / sizeof(B.reg[0])) {
+		return;
+	}
+	B.reg[reg] = v;
+	if (reg >= B_SRCD && reg < B_IINC) {
+		// The data registers: the low long is at the lower address, as Tom's other 64-bit registers have
+		// their least significant part first (the high long is what goes first into memory).
+		u64* const data[] = { &B.srcd, &B.dstd, &B.dstz, &B.srcz1, &B.srcz2, &B.patd };
+		u64* const p = data[(reg - B_SRCD) >> 1];
+		*p = reg & 1 ? (*p & 0xffffffffull) | (u64) v << 32 : (*p & 0xffffffff00000000ull) | v;
+	} else if (reg >= B_I3 && reg <= B_I0) {
+		setLane(&B.patd, 0xff, &B.srcd, 3 - (reg - B_I3), v);
+	} else if (reg >= B_Z3 && reg <= B_Z0) {
+		setLane(&B.srcz1, 0xffff, &B.srcz2, 3 - (reg - B_Z3), v);
+	} else if (reg == B_CMD) {
+		blit(who);
+	}
+}

@@ -1,0 +1,440 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+// The machine: the bus, the 68000, what comes round by the clock, cartridges and programs, states.
+
+#include "jag.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+struct Jaguar jag;
+u8* jagRom;
+u32 jagRomSize;
+static u32 romMask = 0xffffff;  // which address lines the cartridge's ROMs decode
+const u8* jagBios;
+i32 jagWaveRom[1024];
+u32* jagVideo;
+u32 jagVideoWidth, jagVideoHeight, jagVideoPixel;
+i16 jagAudio[JAG_AUDIO_MAX * 2];
+u32 jagAudioCount;
+u32 jagPads[2];
+
+// A program for RAM, kept to be put there again at each power on, and where a cartridge or it starts.
+static u8* program;
+static u32 programSize, programLoad;
+static u32 runAddress;
+
+static inline u32 be32(const u8* p) {
+	return (u32) p[0] << 24 | (u32) p[1] << 16 | (u32) p[2] << 8 | p[3];
+}
+
+// ---- The clock
+
+void jagSchedule(int event, u64 when) {
+	jag.event[event] = when;
+	u64 next = JAG_NEVER;
+	for (int i = 0; i < EV_COUNT; i++) {
+		if (jag.event[i] < next) {
+			next = jag.event[i];
+		}
+	}
+	jag.nextEvent = next;
+}
+
+void jagStall(u32 ticks) {
+	jag.cpu.clock += ticks;
+}
+
+u64 jagTime(int who) {
+	switch (who) {
+	case WHO_M68K: return jag.cpu.clock;
+	case WHO_GPU: return jag.gpu.clock;
+	case WHO_DSP: return jag.dsp.clock;
+	default: return jag.now;
+	}
+}
+
+static void runEvents(void) {
+	for (int i = 0; i < EV_COUNT; i++) {
+		u64 const when = jag.event[i];
+		if (when > jag.now) {
+			continue;
+		}
+		switch (i) {
+		case EV_HALFLINE: tomHalfLine(); break;
+		case EV_TOM_PIT: tomTimer(); break;
+		case EV_JPIT1: jerryTimer(0); break;
+		case EV_JPIT2: jerryTimer(1); break;
+		case EV_I2S: jerryI2s(); break;
+		case EV_CD: cdEvent(); break;
+		case EV_BLIT: blitEvent(); break;
+		}
+		// One that didn't say when it comes next doesn't come again.
+		if (jag.event[i] == when) {
+			jagSchedule(i, JAG_NEVER);
+		}
+	}
+}
+
+// ---- The bus
+//
+// 000000 RAM (2 MB, seen again up to 7FFFFF), 800000 the cartridge, E00000 the boot ROM, F00000 Tom,
+// F10000 Jerry. Everything is big-endian and a word wide here; bytes and longs are made of words.
+
+static inline bool inButch(u32 a) {
+	return jag.cd.present && a >= 0xdfff00 && a < 0xdfff40;
+}
+
+u16 jagRead16(u32 a, int who) {
+	a &= 0xfffffe;
+	if (a < 0x800000) {
+		return ramRead16(a);
+	}
+	if (a < 0xe00000) {
+		if (UNLIKELY(inButch(a))) {
+			return cdRead16(a, who);
+		}
+		// The CD unit's ROM gives way to the unit's own cartridge slot, which is empty.
+		if (UNLIKELY(jag.cd.slot)) {
+			return 0xffff;
+		}
+		// A cartridge of one, two or four megabytes doesn't decode the address lines above its size, so
+		// it is seen again up to DFFFFF (docs/OPEN-QUESTIONS.md, 29).
+		a = (a - 0x800000) & romMask;
+		return a < jagRomSize ? (u16) (jagRom[a] << 8 | jagRom[a + 1]) : 0xffff;
+	}
+	if (a < 0xe20000) {
+		return jagBios ? (u16) (jagBios[a - 0xe00000] << 8 | jagBios[a - 0xe00000 + 1]) : 0xffff;
+	}
+	if (a >= 0xf00000 && a < 0xf10000) {
+		return tomRead16(a, who);
+	}
+	if (a >= 0xf10000 && a < 0xf20000) {
+		return jerryRead16(a, who);
+	}
+	return 0xffff;
+}
+
+void jagWrite16m(u32 a, u16 v, u16 mask, int who) {
+	a &= 0xfffffe;
+	if (a < JAG_RAM_SIZE) {
+		u8* p = &jag.ram[a];
+		if (mask & 0xff00) {
+			p[0] = (u8) (v >> 8);
+		}
+		if (mask & 0x00ff) {
+			p[1] = (u8) v;
+		}
+	} else if (a >= 0xf00000 && a < 0xf10000) {
+		tomWrite16(a, v, mask, who);
+	} else if (a >= 0xf10000 && a < 0xf20000) {
+		jerryWrite16(a, v, mask, who);
+	} else if (inButch(a)) {
+		cdWrite16(a, v, mask, who);
+	}
+}
+
+void jagWrite16(u32 a, u16 v, int who) {
+	jagWrite16m(a, v, 0xffff, who);
+}
+
+u8 jagRead8(u32 a, int who) {
+	u16 const v = jagRead16(a, who);
+	return (u8) (a & 1 ? v : v >> 8);
+}
+
+void jagWrite8(u32 a, u8 v, int who) {
+	jagWrite16m(a, (u16) (v << 8 | v), a & 1 ? 0x00ff : 0xff00, who);
+}
+
+u32 jagRead32(u32 a, int who) {
+	a &= 0xfffffe;
+	if (LIKELY(a < JAG_RAM_SIZE - 2)) {
+		return ramRead32(a);
+	}
+	u32 const high = jagRead16(a, who);
+	return high << 16 | jagRead16(a + 2, who);
+}
+
+void jagWrite32(u32 a, u32 v, int who) {
+	a &= 0xfffffe;
+	if (LIKELY(a < JAG_RAM_SIZE - 2)) {
+		ramWrite32(a, v);
+		return;
+	}
+	jagWrite16m(a, (u16) (v >> 16), 0xffff, who);
+	jagWrite16m(a + 2, (u16) v, 0xffff, who);
+}
+
+void jagRunFrame(void) {
+	u32 const quantum = jag.mode == MODE_EXACT ? 1 : jag.mode == MODE_BALANCED ? 64 : 512;
+	jag.frameDone = 0;
+	jagAudioCount = 0;
+	while (!jag.frameDone) {
+		u64 until = jag.now + quantum;
+		if (until > jag.nextEvent) {
+			until = jag.nextEvent;
+		}
+		cpuRun(until);
+		// Exact: the others follow the 68000 an instruction at a time.
+		if (jag.mode == MODE_EXACT && jag.cpu.clock > until) {
+			until = jag.cpu.clock;
+		}
+		if (until > jag.nextEvent) {
+			until = jag.nextEvent;
+		}
+		if (until < jag.now) {
+			until = jag.now;
+		}
+		gpuRun(until);
+		dspRun(until);
+		jag.now = until;
+		while (jag.nextEvent <= jag.now) {
+			runEvents();
+		}
+	}
+	jerryAudioFrame();
+}
+
+// ---- Cartridges and programs
+
+void jagInit(void) {
+	if (!jagVideo) {
+		jagVideo = calloc(JAG_VIDEO_WIDTH * JAG_VIDEO_HEIGHT, sizeof(u32));
+	}
+	tomInit();
+	jerryInit();
+	memset(&jag, 0, sizeof(jag));
+	memset(jag.jerry.eeprom.data, 0xff, sizeof(jag.jerry.eeprom.data));
+	jag.jerry.eeprom.words = 64;
+	jag.jerry.eeprom.addressBits = 6;
+}
+
+static void unload(void) {
+	free(jagRom);
+	free(program);
+	jagRom = NULL;
+	program = NULL;
+	jagRomSize = 0;
+	romMask = 0xffffff;
+	programSize = 0;
+}
+
+static bool loadProgram(const u8* code, size_t have, u32 size, u32 load, u32 run) {
+	if (size > have) {
+		size = (u32) have;
+	}
+	if (!size || load >= JAG_RAM_SIZE || size > JAG_RAM_SIZE - load) {
+		return false;
+	}
+	program = malloc(size);
+	if (!program) {
+		return false;
+	}
+	memcpy(program, code, size);
+	programSize = size;
+	programLoad = load;
+	runAddress = run;
+	return true;
+}
+
+bool jagLoad(const u8* data, size_t size) {
+	unload();
+	if (!data || !size) {
+		runAddress = 0;
+		return true;
+	}
+	// An Atari linker absolute file: its text and data go to the address in its header.
+	if (size > 0x24 && data[0] == 0x60 && data[1] == 0x1b) {
+		u32 const load = be32(data + 0x16);
+		return loadProgram(data + 0x24, size - 0x24, be32(data + 2) + be32(data + 6), load, load);
+	}
+	// A COFF file: sizes, entry and text address in its optional header, the first section's place in
+	// the file in that section's header.
+	if (size > 0xa8 && data[0] == 0x01 && data[1] == 0x50) {
+		u32 at = be32(data + 0x44);
+		if (at < 0x30 || at >= size) {
+			at = 0xa8;
+		}
+		return loadProgram(data + at, size - at, be32(data + 0x18) + be32(data + 0x1c), be32(data + 0x28), be32(data + 0x24));
+	}
+	// A debugging server's file.
+	if (size > 0x2e && !memcmp(data + 0x1c, "JAGR", 4)) {
+		return loadProgram(data + 0x2e, size - 0x2e, be32(data + 0x26), be32(data + 0x22), be32(data + 0x2a));
+	}
+	u32 const start = size >= 0x408 ? be32(data + 0x404) : 0;
+	bool const cartridge = size >= 0x100000 || (size >= 0x2000 && start >= 0x800000 && start < 0xe00000);
+	if (!cartridge) {
+		// Plain code, for 4000.
+		return loadProgram(data, size, (u32) size, 0x4000, 0x4000);
+	}
+	// A cartridge read out without its first 2000 bytes (the boot ROM's check data and the header) is
+	// that much short of a power of two: its code goes to 802000 behind a header made for it.
+	u32 const whole = (u32) size + 0x2000;
+	bool const headerless = size >= 0x1e000 && size < JAG_ROM_MAX && !(whole & (whole - 1));
+	u32 const skip = headerless ? 0x2000 : 0;
+	if (size + skip > JAG_ROM_MAX) {
+		size = JAG_ROM_MAX - skip;
+	}
+	jagRomSize = (u32) (size + skip + 1) & ~1u;
+	jagRom = calloc(1, jagRomSize + 8);
+	if (!jagRom) {
+		jagRomSize = 0;
+		return false;
+	}
+	memcpy(jagRom + skip, data, size);
+	romMask = jagRomSize >= 0x100000 && !(jagRomSize & (jagRomSize - 1)) ? jagRomSize - 1 : 0xffffff;
+	if (headerless) {
+		static const u8 header[8] = { 4, 4, 4, 4, 0x00, 0x80, 0x20, 0x00 };
+		memset(jagRom, 0xff, skip);
+		memcpy(jagRom + 0x400, header, sizeof(header));
+		runAddress = 0x802000;
+		return true;
+	}
+	runAddress = start >= 0x800000 && start < 0xe00000 ? start : 0x802000;
+	return true;
+}
+
+void jagSetBios(const u8* bios) {
+	jagBios = bios;
+}
+
+// The video registers as the boot ROM leaves them, for a start without it.
+static void bootVideo(void) {
+	static const u16 ntsc[][2] = {
+		{ T_HP, 844 }, { T_HBB, 1713 }, { T_HBE, 125 }, { T_HDE, 1665 }, { T_HDB1, 203 }, { T_HDB2, 203 }, { T_VP, 523 },
+		{ T_VBE, 24 }, { T_VDB, 38 }, { T_VDE, 518 }, { T_VBB, 500 }, { T_VS, 517 }, { T_HS, 1741 }, { T_HVS, 651 },
+		{ T_HEQ, 784 }, { T_VEB, 511 }, { T_VEE, 6 },
+	};
+	static const u16 pal[][2] = {
+		{ T_HP, 850 }, { T_HBB, 1711 }, { T_HBE, 158 }, { T_HDE, 1665 }, { T_HDB1, 203 }, { T_HDB2, 203 }, { T_VP, 623 },
+		{ T_VBE, 34 }, { T_VDB, 38 }, { T_VDE, 518 }, { T_VBB, 600 }, { T_VS, 618 }, { T_HS, 1749 }, { T_HVS, 601 },
+		{ T_HEQ, 787 }, { T_VEB, 613 }, { T_VEE, 6 },
+	};
+	const u16 (*table)[2] = jag.pal ? pal : ntsc;
+	for (unsigned i = 0; i < sizeof(ntsc) / sizeof(ntsc[0]); i++) {
+		jag.tom.reg[table[i][0]] = table[i][1];
+	}
+}
+
+void jagPower(bool pal, int mode) {
+	struct Eeprom const eeprom = jag.jerry.eeprom;
+	u8 const cd = jag.cd.present;
+	memset(&jag, 0, sizeof(jag));
+	jag.jerry.eeprom = eeprom;
+	jag.jerry.eeprom.state = 0;
+	jag.jerry.eeprom.count = 0;
+	jag.jerry.eeprom.writable = 0;
+	jag.jerry.eeprom.out = 1;
+	jag.cd.present = cd;
+	jag.pal = pal;
+	jag.mode = (u8) mode;
+	jag.clockRate = pal ? JAG_CLOCK_PAL : JAG_CLOCK_NTSC;
+	for (int i = 0; i < EV_COUNT; i++) {
+		jag.event[i] = JAG_NEVER;
+	}
+	jag.nextEvent = JAG_NEVER;
+	cpuPower();
+	gpuPower();
+	dspPower();
+	// The boot ROM, when there is one and a cartridge for it to start (or nothing at all); otherwise
+	// the cartridge or program is started as the boot ROM would leave the machine.
+	u32 stack, pc;
+	if (jagBios && !program) {
+		stack = be32(jagBios);
+		pc = be32(jagBios + 4);
+	} else {
+		jag.hleBoot = 1;
+		if (program) {
+			memcpy(&jag.ram[programLoad], program, programSize);
+		}
+		// A cartridge gets the stack the boot ROM starts it with; a program loaded into RAM, which
+		// may sit at 4000, gets the top of RAM.
+		stack = program ? JAG_RAM_SIZE : 0x4000;
+		pc = runAddress;
+		ramWrite32(0, stack);
+		ramWrite32(4, pc);
+		// The cartridge's first header byte says how wide its ROM is.
+		jag.tom.reg[T_MEMCON1] = (u16) (0x1861 | (jagRomSize > 0x400 ? jagRom[0x400] & 0x06 : 0x04));
+		jag.tom.reg[T_MEMCON2] = 0x35cc;
+		bootVideo();
+		jag.tom.reg[T_VMODE] = 0x06c1;
+		jag.tom.opOff = 1;
+	}
+	tomPower();
+	jerryPower();
+	cdPower();
+	cpuStart(stack, pc);
+}
+
+// ---- States: a header, then the machine as it stands.
+
+static const char stateMagic[8] = { 'a', 'r', 'q', 'J', 'A', 'G', 0, 1 };
+
+size_t jagStateSize(void) {
+	return sizeof(stateMagic) + sizeof(u32) + sizeof(jag);
+}
+
+void jagStateSave(void* to) {
+	u8* p = to;
+	u32 const size = sizeof(jag);
+	memcpy(p, stateMagic, sizeof(stateMagic));
+	memcpy(p + sizeof(stateMagic), &size, sizeof(size));
+	memcpy(p + sizeof(stateMagic) + sizeof(size), &jag, sizeof(jag));
+}
+
+bool jagStateLoad(const void* from, size_t size) {
+	const u8* p = from;
+	u32 stored;
+	if (size < jagStateSize() || memcmp(p, stateMagic, sizeof(stateMagic))) {
+		return false;
+	}
+	memcpy(&stored, p + sizeof(stateMagic), sizeof(stored));
+	if (stored != sizeof(jag)) {
+		return false;
+	}
+	u8 const mode = jag.mode, cd = jag.cd.present;
+	memcpy(&jag, p + sizeof(stateMagic) + sizeof(stored), sizeof(jag));
+	// The mode is the frontend's, not the state's, and a state can't unplug the CD unit; and what
+	// indexes an array is kept inside it, whatever the file says.
+	jag.mode = mode;
+	jag.cd.present = cd;
+	jag.gpu.bank &= 32;
+	jag.dsp.bank &= 32;
+	jag.tom.writing &= 1;
+	jag.cd.responseAt &= 511;
+	jag.cd.fifoAt &= 30;
+	jag.cd.fifoCount &= 0xfe;
+	jag.cd.word &= 1;
+	if (jag.blit.busyUntil > jag.now + 0x800000) {
+		jag.blit.busyUntil = jag.now;
+	}
+	if (jag.cd.responseCount > 512) {
+		jag.cd.responseCount = 0;
+	}
+	if (jag.cd.fifoCount > 32) {
+		jag.cd.fifoCount = 0;
+	}
+	if (jag.cd.sectorAt > 2352) {
+		jag.cd.sectorAt = 2352;
+	}
+	if (jag.tom.width > JAG_VIDEO_WIDTH) {
+		jag.tom.width = JAG_VIDEO_WIDTH;
+	}
+	if (jag.tom.height > JAG_VIDEO_HEIGHT) {
+		jag.tom.height = JAG_VIDEO_HEIGHT;
+	}
+	if (jag.jerry.eeprom.addressBits != 8 && jag.jerry.eeprom.addressBits != 10) {
+		jag.jerry.eeprom.addressBits = 6;
+	}
+	jag.jerry.eeprom.words = (u16) (1u << jag.jerry.eeprom.addressBits);
+	if (jag.jerry.eeprom.words > 128 && jag.jerry.eeprom.addressBits == 8) {
+		jag.jerry.eeprom.words = 128;
+	}
+	gpuFlush();
+	dspFlush();
+	tomLoaded();
+	return true;
+}

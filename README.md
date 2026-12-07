@@ -1,0 +1,120 @@
+# arqJAG
+
+An emulator for the Atari Jaguar and the Jaguar CD, built for ARM and x86 handhelds. It is one of
+the Arqulation emulators and is laid out as they are: the machine in `src/`, a libretro core in
+`libretro/`, the standalone app named by `app.cmake`, and the shared code (`arqulators/`, a git
+submodule) for the code generators, the disc reader, the libretro pieces and the app.
+
+It is new. What has been checked, and how, is in the table below; what has not been is said just
+as plainly. `docs/OPEN-QUESTIONS.md` lists every place where the sources disagree or where a choice
+was made without one, and `docs/ROADMAP.md` what is left to do.
+
+## The machine
+
+| Part | How it is done |
+|---|---|
+| 68000 | Arqulators' shared 68000 (`cpu/m68k`, the one arqGEN runs on), built in `src/cpu.c` with the Jaguar's bus |
+| Graphics processor (Tom) and sound processor (Jerry) | One RISC core, `src/risc.inc`, built twice (`gpu.c`, `dsp.c`) with each chip's memory and its own few instructions. An interpreter that counts each instruction's clock ticks, and a recompiler (`src/riscjit.inc`) written with Arqulators' `emit/`, so it runs on 64-bit ARM and x86-64 |
+| Object processor | Bitmap and scaled bitmap objects at 1 to 24 bits a pixel, branch, stop and graphics processor objects, drawn a line at a time into the two line buffers |
+| Blitter | Every pixel of a blit goes through one loop: both address generators, the logic function, pattern and source data, bit and data comparators, Z buffer, Gouraud shading, clipping |
+| Video | Tom's timing registers set the picture's size and rate; CRY, RGB16, mixed and 24-bit modes |
+| Jerry | Both timers, the serial sound port to two 16-bit DACs, the controllers, the cartridge's EEPROM |
+| CD unit | Butch's registers, the drive's commands, the table of contents with its sessions, data and sound through the FIFO and the serial port. The unit's own ROM reads a disc, checks its signature and starts it. Not there yet: the subcode, the unit's save memory, seek times |
+
+Three modes, as in the other Arqulation emulators. **Exact** steps the 68000 and both RISC
+processors a clock tick at a time. **Balanced** lets each run 64 ticks before the others catch up.
+**Fast** runs the RISC processors' recompiled code, 512 ticks at a time. All three are
+deterministic, and a state saved in one loads in the others.
+
+## Status
+
+Everything below was run with no one at the controls: a program is started and left alone, and
+what is on the screen afterwards is looked at. Nothing has been played by hand, sound has not been
+listened to. The ARM machines used are a Raspberry Pi 5 and an Anbernic RG353M handheld.
+
+| Check | Result |
+|---|---|
+| 93 cartridge images (the released library with its betas, prototypes and demos), 25 seconds each, started without the boot ROM | 81 show a picture, the same 81 in Balanced and in Fast. Of the other 12: 3 show a screen of their own text, 4 show a picture within 100 seconds (Balanced), and 5 show nothing or next to nothing |
+| The boot ROM | Runs to its end and starts a cartridge |
+| The CD unit with its own ROM, 28 disc images (cue and bin), 50 seconds each, through the libretro core | The ROM reads, checks and starts every one; all 28 show their own logos, videos or title screens |
+| `riscfuzz`: the recompiler against the interpreter, on random programs with random interrupts, comparing the whole machine after each stretch | 4,000 rounds (6.8 million clock ticks) with no difference on x86-64 after the last change to the code; 40,000 rounds earlier |
+| The 64-bit ARM build, on a Raspberry Pi 5 and an RG353M handheld | `riscfuzz`: 2,000 rounds (3.4 million clock ticks) with no difference, and 6,000 more under qemu. Eight cartridges over 900 frames in all three modes, and 18 more over 600 frames in Balanced and Fast under qemu: every run the same picture and sound as the x86-64 build, on both machines. The libretro core with the CD unit's ROM, three discs over 3,000 frames: the same pictures as on x86-64, on both. `riscfuzz` on the handheld: 1,000 rounds with no difference |
+| Saving and loading a state every 60 frames | The same picture and sound as without, over 600 frames of five cartridges, in Balanced and in Fast |
+| Exact against Balanced | Not the same frame for frame on cartridges: of four tried over 400 frames, one was. Exact has not been run over the whole library |
+
+Not run: the same library in its other file forms, the aftermarket cartridges, CHD disc images,
+and anything past the first minute or two of a program.
+
+Speed, on one core, in frames a second (the console shows 60), with no picture shown or sound
+played:
+
+| Machine | Stretch timed | Exact | Balanced | Fast |
+|---|---|---|---|---|
+| Desktop, Intel Core i7-9700F, busy with other work (processor time) | First 900 frames of eight cartridges | 240 to 400 | 260 to 420 | 420 to 940 |
+| Raspberry Pi 5 (Cortex-A76), otherwise idle | First 900 frames of the same eight | 217 to 344 | 220 to 350 | 342 to 735 |
+| Raspberry Pi 5 | Frames 1,800 to 3,600 of the same eight (their self-running demos) | 157 to 302 | 162 to 305 | 290 to 534 |
+| Raspberry Pi 5, through the libretro core | First 3,000 frames of three discs | | | 408 to 562 |
+| RG353M (RK3566, Cortex-A55 at 1.8 GHz), otherwise idle | First 900 frames of the same eight | 52 to 87 | 52 to 88 | 75 to 176 |
+| RG353M | Frames 1,800 to 3,600 of the same eight | 39 to 79 | 40 to 78 | 65 to 133 |
+| RG353M, through the libretro core | First 3,000 frames of three discs | | | 87 to 132 |
+
+On the RG353M Fast is above full speed for all eight cartridges, the slowest at 65 frames a second
+over its demo; Exact and Balanced are short of 60 on four of the eight there. A frontend's picture
+and sound cost more on top of these figures.
+
+## Building
+
+```
+git submodule update --init
+cmake -B build && cmake --build build -j2
+```
+
+`src/cpu.c` (the 68000) is the one file that takes a while (about a minute) and about 1.6 GB to compile.
+The build makes:
+
+- `build/arq_jag_libretro.so`, the libretro core. Copy `libretro/arq_jag_libretro.info` beside it
+  into the frontend's info folder.
+- `build/jagrun`, which runs a program with no frontend: `jagrun -f 600 -m fast -s 100 -o frames
+  game.j64` writes every hundredth frame as an image and prints a hash of the picture and sound.
+  `-t` saves and loads a state every 60 frames, `-l` lists the display's registers and the object
+  list, `-r file` writes the RAM out at the end.
+- `build/riscfuzz`, the recompiler's check (`ctest` runs 2,000 rounds of it).
+- with `-DARQ_JAG_APP=ON`, the standalone app.
+
+## The libretro core
+
+It opens cartridges (`.j64`, `.jag`, `.rom`, `.bin`), programs for RAM (`.abs`, `.cof`, `.prg` and
+JagServer files) and Jaguar CD discs (`.cue`, `.chd`). The system folder may hold:
+
+| File | What it is |
+|---|---|
+| `jagboot.rom` | The console's boot ROM (128 KB). Optional: without it, or with the Boot ROM option off, the core sets the console up itself and starts the game |
+| `jagcd.rom` | The CD unit's ROM. Needed to start a disc |
+| `jagwave.rom` | The sound processor's wave table ROM (4 KB), if you have read one out. Without it the tables are made from their formulas |
+
+The cartridge's EEPROM is the save file. The controller:
+
+| RetroPad | Jaguar |
+|---|---|
+| D-pad | D-pad |
+| B, A, Y | B, A, C |
+| Start, Select | Pause, Option |
+| L, X, R | 1, 2, 3 |
+| L2, R2 (both) | 4, 6 (5) |
+| Right stick left, up, right, down | 7, 8, 9, 0 |
+| L3, R3 | `*`, `#` |
+
+A keyboard's number keys press the first controller's keypad too, with `-` for `*` and `=` for `#`.
+
+## Sources
+
+The machine is written from Atari's own documents (the Jaguar Technical Reference Manual, revision
+8, and the developer notes on its faults), from notes made from the chips' design netlists, and
+from what the console's own programs need when run on it: the boot ROM, the CD unit's ROM,
+cartridges and discs. Other emulators are not taken as evidence of what the hardware does. Where
+the documents and a program disagree, `docs/OPEN-QUESTIONS.md` says which was followed and why. The CRY colour table is the manual's, as MAME carries it (BSD-3-Clause,
+Aaron Giles).
+
+## License
+
+GPL-2.0-or-later; see `LICENSE` and `LICENSES/`.

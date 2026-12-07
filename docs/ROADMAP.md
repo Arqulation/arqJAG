@@ -1,0 +1,78 @@
+# Roadmap
+
+What is left, most pressing first. `docs/OPEN-QUESTIONS.md` has the questions of fact; this is the
+work.
+
+## Compatibility
+
+- **The cartridges that don't run.** The retail library has been run with no one at the controls
+  (the README has the count). Those that show nothing, or the wrong thing, each need the work the
+  others took: finding the instruction, the interrupt or the line of the display the program
+  depends on. A few show their own fault screen, which is a program telling us what it saw.
+- **Play them.** A picture after 25 seconds of no input says a program starts, not that it can be
+  played through. Nothing has been played by hand, and sound has only been checked as "the same in
+  every mode", not listened to.
+- **The CD unit.** Its ROM reads a disc, checks it and starts it, and discs load and play their
+  own video. Left: the subcode, the unit's save memory, data errors, seek times, a cartridge in
+  the unit's slot, CHD images, more than one disc (`docs/OPEN-QUESTIONS.md`, entries 30 to 36).
+- **The boot ROM** runs to its end and starts a cartridge. Its check of the cartridge has only
+  been run on images that pass it.
+- **Hardware tests.** The other open-source Jaguar emulator's tests include some 150 small test
+  cartridges in source form (memory, timing, interrupts, blitter, both RISC processors, object
+  processor, bus). Only the one that was already assembled was run here; the rest need a 68000
+  assembler. They encode that emulator's expectations, so each failure is a question, not a verdict.
+- **Larger EEPROMs** and the few cartridges with extra hardware.
+- **Two consoles linked**, the team tap and the other controllers (rotary, analogue): not started.
+
+## Accuracy
+
+- **The bus.** One master at a time owns it and the 68000 is stopped for a blit's or the object
+  processor's time, but no part waits for another part's cycle, and DRAM page misses and refresh
+  are not counted. The 68000's cycles have the lengths open question 28 gives; ROM read by the
+  RISC processors, the blitter or the object processor is charged as RAM.
+- **The pace of a program the RISC processors drive.** One figure from a console is known, second
+  hand (another emulator's authors filmed it): a cartridge's self-running demo shows a new picture
+  every 4.0 fields. Here the same demo shows one every 2.0 to 2.9 fields, so the core runs that
+  program about 1.7 times too fast. Which of the graphics processor's instruction times, its
+  waits for the bus, the blitter's time and the 68000's is short is not known (open questions 7,
+  11 and 28).
+- **The object processor's time** is charged as three ticks a phrase read. Its real time on a line
+  decides what a program can change before the beam gets there.
+- **The blitter's listed faults** and its collision stop (open question 9).
+- **Interlace** as two fields woven, and VMODE changes in the middle of a line.
+
+## Speed
+
+- **Full speed on the RK3566 handhelds.** On an RG353M (Cortex-A55 at 1.8 GHz) Fast runs the eight
+  cartridges timed at 65 to 133 frames a second over their demos, so the slowest has little room
+  left for a frontend's own cost, and Exact and Balanced are short of 60 on four of them (README).
+  Done so far, each leaving every picture and sound as it was: the object processor draws an
+  unscaled bitmap phrase by phrase and skips a phrase that is all transparent; a line is put out
+  by one loop for each colour mode; the blitter reaches the main RAM directly; and in Fast a RISC
+  processor's wait (a few compiled blocks that store nothing, read only RAM and come round with
+  every register as it was) is passed over by whole rounds. On the handheld these took the slowest
+  cartridge from 52 to 65, five of the others up by 3 to 20% and one not at all, with one 3%
+  slower (a counting loop in its sound processor that can't be passed over, which pays for being
+  looked at). A profile of the slowest in Fast now: the object processor's bitmap drawing 23%, the
+  blitter's register writes and blits 16%, the RISC processors' compiled code 14%, the half-line
+  event 8%, the RISC run loops and the wait search about 18% between them (the state copies and
+  compares 4% of it), the 68000 about 7%.
+- **Recompiler:** registers are kept in memory and each block ends at a jump; keeping the busiest
+  in host registers and chaining blocks are the first two gains. Compiled code is not used while
+  an interrupt waits on a multiply-and-accumulate run or while single stepping.
+- **Blitter fast paths** for the plain cases (a fill, a copy with no tests, a line), which are most
+  of what programs do; every pixel goes through the full loop now.
+- **Line output:** each line's 720-pixel buffer is filled and converted whether or not it changed.
+- **Balanced on the recompiler.** Balanced runs the interpreter; the recompiler with a 64-tick
+  quantum would give most of Fast's speed at Balanced's timing.
+
+## The rest of the family's kit
+
+- **The shared 68000's split form** (`M68K_SPLIT`) is worth timing here: it is said to halve the
+  memory `src/cpu.c` takes to compile (about 1.6 GB now).
+- **Sessions in the disc reader.** `libretro/libretro.c` reads a cue sheet's `REM SESSION` lines
+  itself; they belong in Arqulators' disc reader, with the gap between sessions.
+- **The standalone app's Android icons** (`app/android-res`), after which `nightly.yml` can build
+  the app too (`app: true`).
+- **Cheats, achievements' memory map checked against a real set, rewind and run-ahead** in the
+  app (states are already whole and deterministic).

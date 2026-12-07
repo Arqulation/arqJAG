@@ -1,0 +1,310 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#ifndef ARQ_JAG_H
+#define ARQ_JAG_H
+
+#include "common.h"
+#include "m68k.h"
+#include "risc.h"
+
+// The Atari Jaguar: a 68000, Tom (the GPU, the object processor, the blitter, video) and Jerry (the DSP,
+// timers, sound, the controllers), with a cartridge, and the Jaguar CD's Butch and its drive. All of it
+// is one struct, saved and loaded as it stands; what a state doesn't hold (the cartridge, the BIOS, the
+// disc, the picture and sound made so far) is beside it.
+//
+// Time is counted in ticks of the system clock (26.590906 MHz on an NTSC console): the two RISC
+// processors, the blitter and the object processor run on it, the 68000 on half of it.
+
+#define ARQ_JAG_VERSION "0.1"
+
+enum { JAG_CLOCK_NTSC = 26590906, JAG_CLOCK_PAL = 26593900 };
+enum { JAG_RAM_SIZE = 0x200000, JAG_ROM_MAX = 0x600000, JAG_BIOS_SIZE = 0x20000 };
+// The picture: up to this many pixels across (a pixel one clock tick wide) and lines down.
+enum { JAG_VIDEO_WIDTH = 1440, JAG_VIDEO_HEIGHT = 320, JAG_LBUF = 720 };
+enum { JAG_AUDIO_RATE = 48000, JAG_AUDIO_MAX = 2048 };
+// Who is on the bus.
+enum { WHO_M68K, WHO_GPU, WHO_DSP, WHO_OP, WHO_BLIT };
+// What comes round by the clock: Tom's half lines and its timer, Jerry's two timers and its serial
+// words, and the CD drive's sectors.
+enum { EV_HALFLINE, EV_TOM_PIT, EV_JPIT1, EV_JPIT2, EV_I2S, EV_CD, EV_BLIT, EV_COUNT };
+#define JAG_NEVER UINT64_MAX
+
+// A controller's buttons, as bits of jagPads.
+enum {
+	PAD_UP = 1 << 0, PAD_DOWN = 1 << 1, PAD_LEFT = 1 << 2, PAD_RIGHT = 1 << 3,
+	PAD_A = 1 << 4, PAD_B = 1 << 5, PAD_C = 1 << 6, PAD_PAUSE = 1 << 7, PAD_OPTION = 1 << 8,
+	PAD_0 = 1 << 9, PAD_1 = 1 << 10, PAD_2 = 1 << 11, PAD_3 = 1 << 12, PAD_4 = 1 << 13, PAD_5 = 1 << 14,
+	PAD_6 = 1 << 15, PAD_7 = 1 << 16, PAD_8 = 1 << 17, PAD_9 = 1 << 18, PAD_STAR = 1 << 19, PAD_HASH = 1 << 20,
+};
+
+// Tom's registers from F00000, as words (the index is the address's low byte halved).
+enum {
+	T_MEMCON1 = 0x00 / 2, T_MEMCON2 = 0x02 / 2, T_HC = 0x04 / 2, T_VC = 0x06 / 2, T_LPH = 0x08 / 2, T_LPV = 0x0a / 2,
+	T_OB0 = 0x10 / 2, T_OLP = 0x20 / 2, T_OBF = 0x26 / 2, T_VMODE = 0x28 / 2, T_BORD1 = 0x2a / 2, T_BORD2 = 0x2c / 2,
+	T_HP = 0x2e / 2, T_HBB = 0x30 / 2, T_HBE = 0x32 / 2, T_HS = 0x34 / 2, T_HVS = 0x36 / 2, T_HDB1 = 0x38 / 2,
+	T_HDB2 = 0x3a / 2, T_HDE = 0x3c / 2, T_VP = 0x3e / 2, T_VBB = 0x40 / 2, T_VBE = 0x42 / 2, T_VS = 0x44 / 2,
+	T_VDB = 0x46 / 2, T_VDE = 0x48 / 2, T_VEB = 0x4a / 2, T_VEE = 0x4c / 2, T_VI = 0x4e / 2, T_PIT0 = 0x50 / 2,
+	T_PIT1 = 0x52 / 2, T_HEQ = 0x54 / 2, T_BG = 0x58 / 2, T_INT1 = 0xe0 / 2, T_INT2 = 0xe2 / 2,
+};
+// The 68000's interrupts, as Tom's INT1 numbers them, and the GPU's and the DSP's.
+enum { INT_VIDEO, INT_GPU, INT_OBJECT, INT_TIMER, INT_JERRY };
+enum { GPU_INT_CPU, GPU_INT_JERRY, GPU_INT_TIMER, GPU_INT_OBJECT, GPU_INT_BLITTER };
+enum { DSP_INT_CPU, DSP_INT_I2S, DSP_INT_TIMER1, DSP_INT_TIMER2, DSP_INT_EXT0, DSP_INT_EXT1 };
+// Jerry's interrupts to the 68000 (JINTCTRL's bits).
+enum { JINT_EXT, JINT_DSP, JINT_TIMER1, JINT_TIMER2, JINT_ASYNC, JINT_SYNC };
+
+struct Tom {
+	u16 reg[0x80];            // F00000 to F000FF, as written
+	u16 vc;                   // the half line counter, 0 to VP
+	u16 field;                // which field (VC's bit 11)
+	u16 intEnable, intPending;
+	u16 clut[256];
+	u16 lbuf[2][JAG_LBUF];    // the two line buffers: one written while the other is shown
+	u32 writing;              // which the object processor writes this line
+	u64 lineStart;            // when the half line began
+	u64 ob;                   // the object the object processor last latched
+	u32 olp;
+	// The object processor, part way down its list: stopped at a GPU object until the flag register is
+	// written, or done for the line.
+	u32 opAt;
+	u8 opWaiting, opActive;
+	u8 opOff;                 // started without the boot ROM: no list until the program gives one
+	u8 lineOpen, lineActive;  // a line is being made; it is one of the display's
+	u16 opVc;                 // the line it is doing
+	// The picture being made: where it starts and how big it is, fixed as each field starts.
+	u16 top, left, width, height, pixelWidth;
+	u16 finest;               // the narrowest pixel a line of the field in progress had (0: none yet)
+	u32 frames;
+};
+
+struct Blitter {
+	u32 reg[0x28];            // F02200 to F0229F, as longs
+	u64 srcd, dstd, dstz, srcz1, srcz2, patd;
+	u64 busyUntil;            // when the blit under way is over: its work is done at its start, and it stays busy this long
+};
+
+struct Eeprom {
+	u8 data[2048];            // its words, high byte first: 64 of them (a 93C46) unless more are asked for
+	u16 words;                // 64, 128 or 1024
+	u8 addressBits;           // 6, 8 or 10
+	u8 state, count;          // where in a command it is, and bits still to come
+	u32 shift;                // bits clocked in, or going out
+	u16 address;
+	u8 command, writable, in, out, dirty, selected;
+};
+
+struct Jerry {
+	u16 pit[4];               // JPIT1 to 4: timer 1's prescaler and divider, then timer 2's
+	u16 clk[3];
+	u16 intEnable, intPending;
+	u16 asiCtrl, asiClk;
+	u16 joyOut;               // F14000 as written: the rows selected, sound on, outputs on
+	u32 sclk, smode;
+	u16 rxLeft, rxRight;      // what the serial port last took in (from the CD unit)
+	i16 dacLeft, dacRight;    // what the converters are playing
+	u8 ws;                    // the word strobe
+	u8 line;                  // its interrupt output to Tom
+	u64 timerStart[2];        // when each timer was last loaded
+	// Sound made from the converters' output: the time it is made up to, where in an output sample that
+	// is, and the sample's sum so far.
+	u64 audioAt;
+	u32 audioPhase, audioTicks;
+	i64 audioSum[2];
+	struct Eeprom eeprom;
+};
+
+// The Jaguar CD's controller, Butch, and the drive behind it.
+struct Butch {
+	u8 present;               // a CD unit is attached
+	u8 slot;                  // the cartridge space shows the unit's own slot, not its ROM
+	u32 ctrl;                 // BUTCH: interrupt enables (low byte) and what is waiting (9 to 14)
+	u32 dscntrl, i2cntrl, sbcntrl, subdata, subdatb, sbTime;
+	u16 response[512];        // the drive's answers not yet read (a long table of contents is five a track)
+	u16 responseAt, responseCount;
+	u8 command[4];            // a seek's minute and second, kept until its frame comes
+	u8 mode;                  // the drive's mode: 1 single speed or 2 double in its low bits, bit 3 CD-ROM data
+	u8 playing, paused, session, error;
+	i32 lba;                  // the sector under the head
+	u8 sector[2352];          // the sector being sent
+	u32 sectorAt;             // bytes of it already sent
+	u16 right;                // the sample's right word, which follows its left by half a sample
+	u8 word;                  // which word is next: 0 left, 1 right
+	u16 fifo[32];
+	u8 fifoAt, fifoCount;
+	u8 tocAt, tocEnd, tocSession;  // a long table of contents being answered
+};
+
+struct Jaguar {
+	u64 now;                  // the time every part has reached
+	u64 event[EV_COUNT];      // when each next comes
+	u64 nextEvent;
+	u32 clockRate;
+	u8 pal, mode, frameDone, hleBoot;
+	struct {
+		struct M68000 m68k;
+		u64 clock;
+		u8 irq;               // Tom is asking for its interrupt
+	} cpu;
+	struct Risc gpu, dsp;
+	struct Tom tom;
+	struct Blitter blit;
+	struct Jerry jerry;
+	struct Butch cd;
+	u32 gpuRam[0x1000 / 4];   // the RISC processors' RAM, as longs in the host's byte order
+	u32 dspRam[0x2000 / 4];
+	u8 ram[JAG_RAM_SIZE];     // as the 68000 sees it: big-endian
+};
+
+extern struct Jaguar jag;
+// The cartridge (jagRomSize 0: none), the boot ROM (NULL: the core starts the cartridge itself), and
+// the DSP's wave table ROM as longs.
+extern u8* jagRom;
+extern u32 jagRomSize;
+extern const u8* jagBios;
+extern i32 jagWaveRom[1024];
+// The picture: jagVideo holds JAG_VIDEO_WIDTH * JAG_VIDEO_HEIGHT pixels (0x00RRGGBB), of which the first
+// jagVideoWidth by jagVideoHeight are the last field's; jagVideoPixel is how many clock ticks wide a
+// pixel is.
+extern u32* jagVideo;
+extern u32 jagVideoWidth, jagVideoHeight, jagVideoPixel;
+// The field's sound: jagAudioCount stereo pairs at JAG_AUDIO_RATE.
+extern i16 jagAudio[JAG_AUDIO_MAX * 2];
+extern u32 jagAudioCount;
+extern u32 jagPads[2];
+
+// jag.c
+void jagInit(void);
+// A cartridge image, or a program for RAM (an .abs, .cof or JagServer file, or plain code for 0x4000);
+// the data is copied. NULL: no cartridge (the CD unit's own).
+bool jagLoad(const u8* data, size_t size);
+void jagSetBios(const u8* bios);
+void jagSetWaveRom(const u8* rom, size_t size);
+void jagPower(bool pal, int mode);
+void jagRunFrame(void);
+size_t jagStateSize(void);
+void jagStateSave(void* to);
+bool jagStateLoad(const void* from, size_t size);
+u8 jagRead8(u32 address, int who);
+u16 jagRead16(u32 address, int who);
+u32 jagRead32(u32 address, int who);
+void jagWrite8(u32 address, u8 data, int who);
+void jagWrite16(u32 address, u16 data, int who);
+// The bits of mask only.
+void jagWrite16m(u32 address, u16 data, u16 mask, int who);
+void jagWrite32(u32 address, u32 data, int who);
+void jagSchedule(int event, u64 when);
+// The 68000 held off the bus for this many ticks.
+void jagStall(u32 ticks);
+// The time the part on the bus has reached.
+u64 jagTime(int who);
+
+static inline u16 ramRead16(u32 a) {
+	const u8* p = &jag.ram[a & (JAG_RAM_SIZE - 2)];
+	return (u16) (p[0] << 8 | p[1]);
+}
+
+static inline u32 ramRead32(u32 a) {
+	return (u32) ramRead16(a) << 16 | ramRead16(a + 2);
+}
+
+static inline u64 ramRead64(u32 a) {
+	return (u64) ramRead32(a) << 32 | ramRead32(a + 4);
+}
+
+static inline void ramWrite16(u32 a, u16 v) {
+	u8* p = &jag.ram[a & (JAG_RAM_SIZE - 2)];
+	p[0] = (u8) (v >> 8);
+	p[1] = (u8) v;
+}
+
+static inline void ramWrite32(u32 a, u32 v) {
+	ramWrite16(a, (u16) (v >> 16));
+	ramWrite16(a + 2, (u16) v);
+}
+
+// cpu.c
+void cpuPower(void);
+void cpuStart(u32 stack, u32 pc);
+void cpuRun(u64 until);
+
+// gpu.c, dsp.c: risc.inc built for each
+void gpuPower(void);
+void gpuRun(u64 until);
+void gpuInterrupt(u32 n);
+u32 gpuRegRead(u32 reg);
+void gpuRegWrite(u32 reg, u32 v, bool self);
+u32 gpuRamRead(u32 a);
+void gpuRamWrite(u32 a, u32 v);
+void gpuExec(u32 op);
+void gpuFlush(void);
+void dspPower(void);
+void dspRun(u64 until);
+void dspInterrupt(u32 n);
+u32 dspRegRead(u32 reg);
+void dspRegWrite(u32 reg, u32 v, bool self);
+u32 dspRamRead(u32 a);
+void dspRamWrite(u32 a, u32 v);
+void dspExec(u32 op);
+void dspFlush(void);
+// A word of a RISC processor's space as the 68000 (or the other processor) sees it; mask: the bits of
+// the word being written.
+u16 gpuBusRead16(u32 a);
+void gpuBusWrite16(u32 a, u16 v, u16 mask);
+u16 dspBusRead16(u32 a);
+void dspBusWrite16(u32 a, u16 v, u16 mask);
+
+// tom.c
+void tomInit(void);
+void tomPower(void);
+u16 tomRead16(u32 a, int who);
+void tomWrite16(u32 a, u16 v, u16 mask, int who);
+void tomHalfLine(void);
+void tomTimer(void);
+void tomInterrupt(int which);
+void tomUpdateIrq(void);
+// After a state is loaded: what is worked out from the registers.
+void tomLoaded(void);
+
+// blitter.c
+u32 blitRead32(u32 a, int who);
+void blitEvent(void);
+void blitWrite32(u32 a, u32 v, int who);
+
+// jerry.c
+void jerryInit(void);
+void jerryPower(void);
+u16 jerryRead16(u32 a, int who);
+void jerryWrite16(u32 a, u16 v, u16 mask, int who);
+void jerryTimer(int which);
+void jerryI2s(void);
+void jerryInterrupt(int which);
+u32 jerrySerialRead(u32 a);
+void jerrySerialWrite(u32 a, u32 v, int who);
+void jerryAudioRun(u64 to);
+// A stereo sample from the CD unit: taken in by the serial port, the DSP interrupted.
+void jerrySerialIn(bool right, u16 word);
+// The external interrupt input (the CD unit's).
+void jerryExternal(void);
+void jerryAudioFrame(void);
+
+// cd.c
+void cdPower(void);
+u16 cdRead16(u32 a, int who);
+void cdWrite16(u32 a, u16 v, u16 mask, int who);
+void cdEvent(void);
+// The disc: its sectors and table of contents come from the frontend's side (jagCdRead and jagCdToc,
+// set by whoever opens the disc), so the core doesn't depend on a disc library.
+struct JagCdTrack {
+	u8 number, session, control;
+	i32 lba;  // of its first sector, the disc's first at 0
+};
+struct JagCdToc {
+	u8 tracks, sessions;
+	struct JagCdTrack track[100];
+	i32 leadout[100];  // of each session, by its number
+};
+extern struct JagCdToc jagCdToc;
+extern bool (*jagCdRead)(i32 lba, u8* sector);
+
+#endif
