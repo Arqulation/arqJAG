@@ -44,25 +44,31 @@ work.
 ## Speed
 
 - **Full speed on the RK3566 handhelds.** On an RG353M (Cortex-A55 at 1.8 GHz) Fast runs the eight
-  cartridges timed at 65 to 133 frames a second over their demos, so the slowest has little room
-  left for a frontend's own cost, and Exact and Balanced are short of 60 on four of them (README).
-  Done so far, each leaving every picture and sound as it was: the object processor draws an
-  unscaled bitmap phrase by phrase and skips a phrase that is all transparent; a line is put out
-  by one loop for each colour mode; the blitter reaches the main RAM directly; and in Fast a RISC
-  processor's wait (a few compiled blocks that store nothing, read only RAM and come round with
-  every register as it was) is passed over by whole rounds. On the handheld these took the slowest
-  cartridge from 52 to 65, five of the others up by 3 to 20% and one not at all, with one 3%
-  slower (a counting loop in its sound processor that can't be passed over, which pays for being
-  looked at). A profile of the slowest in Fast now: the object processor's bitmap drawing 23%, the
-  blitter's register writes and blits 16%, the RISC processors' compiled code 14%, the half-line
-  event 8%, the RISC run loops and the wait search about 18% between them (the state copies and
-  compares 4% of it), the 68000 about 7%.
+  cartridges timed at 80 to 158 frames a second over their demos, and Exact and Balanced are short
+  of 60 on three of them (README). Done so far, each leaving every picture and sound as it was: the
+  object processor draws an unscaled bitmap phrase by phrase, reads a phrase with one load, skips a
+  phrase of zeros that would draw nothing (transparent, or added with a colour of 0) and has a loop
+  of its own for 16-bit pixels; a line is put out by one loop for each colour mode, a CRY pixel
+  converted with one multiply and not again when it is the same as the one before; the blitter
+  reaches the main RAM directly, and its fills and plain copies go along a row in a loop of their
+  own; and in Fast a RISC processor's wait (a few compiled blocks that store nothing, read only RAM
+  and come round with every register as it was) is passed over by whole rounds. On the handheld
+  these took the slowest cartridge's demo from 52 to 83 frames a second, and the slowest of the
+  eight is now at 80. A profile of the slowest in Fast now: the object processor and the line
+  output 19%, the RISC processors' run loops, wait search and interpreted instructions 18% (the
+  wait search's state copies and compares 5% of it), the blitter 13% (most of it the
+  pixel-at-a-time loop for Z-buffered, shaded spans), the 68000 with its reads of the bus 13%.
 - **Recompiler:** registers are kept in memory and each block ends at a jump; keeping the busiest
-  in host registers and chaining blocks are the first two gains. Compiled code is not used while
-  an interrupt waits on a multiply-and-accumulate run or while single stepping.
-- **Blitter fast paths** for the plain cases (a fill, a copy with no tests, a line), which are most
-  of what programs do; every pixel goes through the full loop now.
-- **Line output:** each line's 720-pixel buffer is filled and converted whether or not it changed.
+  in host registers and chaining blocks are the first two gains. Going on from a block's end to
+  the next block's own entry (one shared piece of code making JitRun's tests) was tried and was no
+  faster on the RK3566 than going back to JitRun, since each block saves and restores its frame:
+  chaining needs blocks joined inside one frame. Compiled code is not used while an interrupt
+  waits on a multiply-and-accumulate run or while single stepping.
+- **Blitter fast paths.** A fill with the pattern and a copy with nothing to test go along a row in
+  a loop of their own. Everything else (lines drawn with the increment, Z-buffered spans, shaded
+  or compared copies) goes a pixel at a time through the full loop.
+- **Line output:** each line's buffer is filled and converted whether or not it changed (a CRY
+  pixel the same as the one before it is not converted again).
 - **Balanced on the recompiler.** Balanced runs the interpreter; the recompiler with a 64-tick
   quantum would give most of Fast's speed at Balanced's timing.
 

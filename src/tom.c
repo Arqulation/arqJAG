@@ -68,13 +68,20 @@ static const u8 cryGreen[256] = {
 // The geometry of the line being made, worked out as each field starts.
 static u32 displayFrom, displayTo;  // the picture's columns the line buffer is shown in
 
+// Each colour's red, green and blue in 16-bit lanes, so that one multiply by the intensity makes all
+// three products (none is over 16 bits, so none carries into the next lane).
+static u64 cryLanes[256];
+
 void tomInit(void) {
+	for (u32 c = 0; c < 256; c++) {
+		cryLanes[c] = (u64) cryRed[c] << 32 | (u64) cryGreen[c] << 16 | cryRed[c ^ 0xf0];
+	}
 }
 
+// Red, green and blue each times the intensity over 256.
 static inline u32 cry(u16 pix) {
-	u32 const chroma = pix >> 8, y = pix & 0xff;
-	u32 const r = cryRed[chroma] * y >> 8, g = cryGreen[chroma] * y >> 8, b = cryRed[chroma ^ 0xf0] * y >> 8;
-	return r << 16 | g << 8 | b;
+	u64 const m = cryLanes[pix >> 8] * (pix & 0xff);
+	return (u32) (m >> 24 & 0xff0000) | (u32) (m >> 16 & 0xff00) | (u32) (m >> 8 & 0xff);
 }
 
 // 16-bit RGB: red in bits 11 to 15, blue in 6 to 10, green in 0 to 5.
@@ -118,14 +125,24 @@ void tomTimer(void) {
 
 // ---- The object processor
 
+// Eight big-endian bytes.
+static inline u64 bigEndian64(const u8* p) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+	u64 v;
+	memcpy(&v, p, 8);
+	return __builtin_bswap64(v);
+#else
+	return (u64) ((u32) p[0] << 24 | (u32) p[1] << 16 | (u32) p[2] << 8 | p[3]) << 32 | ((u32) p[4] << 24 | (u32) p[5] << 16 | (u32) p[6] << 8 | p[7]);
+#endif
+}
+
 static inline u64 opPhrase(u32 a) {
 	a &= 0xfffff8;
 	if (a < 0x800000) {
-		return ramRead64(a);
+		return bigEndian64(&jag.ram[a & (JAG_RAM_SIZE - 8)]);  // as ramRead64 reads a phrase
 	}
 	if (a - 0x800000 + 8 <= jagRomSize) {
-		const u8* p = &jagRom[a - 0x800000];
-		return (u64) ((u32) p[0] << 24 | (u32) p[1] << 16 | (u32) p[2] << 8 | p[3]) << 32 | ((u32) p[4] << 24 | (u32) p[5] << 16 | (u32) p[6] << 8 | p[7]);
+		return bigEndian64(&jagRom[a - 0x800000]);
 	}
 	u64 const high = jagRead32(a, WHO_OP);
 	return high << 32 | jagRead32(a + 4, WHO_OP);
@@ -175,9 +192,11 @@ static u32 opBitmap(u64 p1, u32 data, u32 hscale) {
 	u16* const buffer = T.lbuf[T.writing];
 	u32 remainder = 0x20, fetched = 0;
 	// Unscaled, each pixel is drawn once and the next is a step on; a phrase that lands wholly in the
-	// buffer is done without asking of each pixel whether it is in the buffer, and a transparent one
-	// that is all zeros draws nothing.
+	// buffer is done without asking of each pixel whether it is in the buffer, and one that is all zeros
+	// draws nothing when a zero is transparent or adds nothing (read-modify-write with a colour of 0,
+	// which leaves the line buffer as it is).
 	if (hscale == 0x20 && depth < 5) {
+		bool const zeroNothing = trans || (rmw && (depth == 4 || !T.clut[base]));
 		for (u32 i = 0; i < iwidth; i++) {
 			if (step > 0 ? x >= limit : x < 0) {
 				break;
@@ -189,18 +208,32 @@ static u32 opBitmap(u64 p1, u32 data, u32 hscale) {
 			i32 const last = x + step * (i32) (count - 1);
 			u32 shift = 64 - bpp * (skip + 1);
 			skip = 0;
-			if (trans && !phrase) {
+			if (zeroNothing && !phrase) {
 				x += step * (i32) count;
 				continue;
 			}
 			bool const inside = (x < last ? x : last) >= 0 && (x > last ? x : last) < limit;
+			if (depth == 4 && !rmw && inside) {
+				// The commonest: 16-bit pixels written as they are.
+				for (u32 k = 0; k < count; k++, shift -= 16, x += step) {
+					u16 const pix = (u16) (phrase >> shift);
+					if (!trans || pix) {
+						buffer[x] = pix;
+					}
+				}
+				continue;
+			}
 			for (u32 k = 0; k < count; k++, shift -= bpp, x += step) {
 				u32 const pix = (u32) (phrase >> shift & mask);
 				if ((trans && !pix) || (!inside && (x < 0 || x >= limit))) {
 					continue;
 				}
 				u16 const colour = depth < 4 ? T.clut[base | pix] : (u16) pix;
-				buffer[x] = rmw ? opBlend(buffer[x], colour) : colour;
+				if (!rmw) {
+					buffer[x] = colour;
+				} else if (colour) {
+					buffer[x] = opBlend(buffer[x], colour);
+				}
 			}
 		}
 		return fetched;
@@ -449,8 +482,15 @@ static void showLine(void) {
 			out[x] = pix & 1 ? rgb16(pix & 0xfffe) : cry(pix);
 		}
 	} else if (mode == 0) {
+		// A pixel the same as the one before (most are) is the same colour.
+		u32 last = 0x10000, colour = 0;
 		for (; x < to && at < limit; x++, at += step) {
-			out[x] = cry(buffer[at >> 4]);
+			u16 const pix = buffer[at >> 4];
+			if (pix != last) {
+				last = pix;
+				colour = cry(pix);
+			}
+			out[x] = colour;
 		}
 	} else {
 		for (; x < to && at < limit; x++, at += step) {

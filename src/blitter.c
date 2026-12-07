@@ -184,6 +184,38 @@ static void stepLanes(u32 cmd) {
 	}
 }
 
+// A generator that goes along a row a pixel at a time, of whole bytes: each pixel the next in its
+// phrase, and after a phrase's last the first of the next (stride phrases on).
+static inline bool genAlong(const struct Gen* g) {
+	return !g->masked && g->depth >= 3 && (g->xadd == 0 || (g->xadd == 1 && !g->xsub));
+}
+
+// Where the n pixels from a generator's pointer on start (the phrase's address, *bit the bit in it), if
+// they are all in the RAM; or -1. Its X must not wrap within them, and its Y doesn't move.
+static inline i32 genRow(const struct Gen* g, u32 n, u32* bit) {
+	if (((u32) g->x >> 16) + n > 0x10000) {
+		return -1;
+	}
+	u32 const first = genAddress(g, bit), phrases = (*bit + n * g->bpp + 63) >> 6;
+	return first + phrases * 8 * g->stride <= JAG_RAM_SIZE ? (i32) first : -1;
+}
+
+static inline u32 ramPixel(const u8* p, u32 bytes) {
+	switch (bytes) {
+	case 1: return p[0];
+	case 2: return (u32) p[0] << 8 | p[1];
+	default: return (u32) p[0] << 24 | (u32) p[1] << 16 | (u32) p[2] << 8 | p[3];
+	}
+}
+
+static inline void ramPixelWrite(u8* p, u32 bytes, u32 v) {
+	switch (bytes) {
+	case 1: p[0] = (u8) v; break;
+	case 2: p[0] = (u8) (v >> 8); p[1] = (u8) v; break;
+	default: p[0] = (u8) (v >> 24); p[1] = (u8) (v >> 16); p[2] = (u8) (v >> 8); p[3] = (u8) v; break;
+	}
+}
+
 static void blit(int who) {
 	u32 const cmd = B.reg[B_CMD];
 	struct Gen a1, a2;
@@ -213,6 +245,16 @@ static void blit(int who) {
 	// What a step of the inner loop costs: two ticks (a memory cycle on a page of the RAM already open)
 	// for its write and for each of its reads.
 	u32 const cycle = 2 + 2 * (!!(cmd & SRCEN) + !!(cmd & DSTEN) + !!(cmd & SRCENZ) + !!(cmd & DSTENZ) + !!(cmd & DSTWRZ));
+	// The plain blits, most of what programs do: a fill with the pattern data and a copy of the source,
+	// with nothing read that isn't used, nothing that stops a pixel being written and no line steps
+	// inside a line. When the pixels of a line are a row in the RAM for both generators they are done
+	// in a loop that does only that: the same pixels written in the same order, the shading stepped
+	// and the time counted where the loop below would, the pointers left where it would leave them.
+	u32 const tests = BCOMPEN | DCOMPEN | CLIP_A1 | SRCSHADE | DSTEN | SRCENZ | DSTENZ | DSTWRZ;
+	bool const fill = (cmd & PATDSEL) && !(cmd & SRCEN);
+	bool const copy = !(cmd & (PATDSEL | ADDDSEL)) && lfu == 12 && (cmd & SRCEN) && src->depth == dst->depth && genAlong(src);
+	bool const plain = (fill || copy) && !(cmd & tests) && !zmode && !yadd && genAlong(dst);
+	u32 const bytes = dst->bpp >> 3;
 	u64 ticks = 0, budget = 1u << 24;
 	for (; outer && budget; outer--) {
 		// A count of zero is one step of the loop: a pixel, or what is left of a phrase.
@@ -221,6 +263,51 @@ static void blit(int who) {
 			count = phrase ? perPhrase - ((u32) (dst->x >> 16) & (perPhrase - 1)) : 1;
 		}
 		ticks += 4;
+		if (plain) {
+			u32 const n = count < budget ? count : (u32) budget;
+			u32 dbit, sbit = 0;
+			i32 const to = genRow(dst, n, &dbit), from = copy ? genRow(src, n, &sbit) : 0;
+			if (to >= 0 && from >= 0) {
+				u32 dp = (u32) to, sp = (u32) from;
+				u32 const x = (u32) dst->x >> 16, dskip = 8 * dst->stride, sskip = 8 * src->stride;
+				for (u32 k = 0; k < n; k++) {
+					u32 const dx = (x + k) & (perPhrase - 1);
+					u32 v;
+					if (copy) {
+						v = ramPixel(&jag.ram[sp + (sbit >> 3)], bytes);
+						sbit += dst->bpp;
+						if (sbit == 64) {
+							sbit = 0;
+							sp += sskip;
+						}
+					} else {
+						v = (u32) (B.patd >> (phrase ? 64 - dst->bpp * (dx + 1) : 0)) & dmask;
+					}
+					ramPixelWrite(&jag.ram[dp + (dbit >> 3)], bytes, v);
+					dbit += dst->bpp;
+					if (dbit == 64) {
+						dbit = 0;
+						dp += dskip;
+					}
+					if (!phrase || dx == perPhrase - 1 || count - k == 1) {
+						stepLanes(cmd);
+						ticks += cycle;
+					}
+				}
+				// Both pointers moved on n times; neither generator's Y moves (no line steps here).
+				if (a1.xadd == 3) {
+					a1.x = (i32) ((u32) a1.x + n * (u32) incX);
+					a1.y = (i32) ((u32) a1.y + n * (u32) incY);
+				} else if (a1.xadd != 2) {
+					a1.x = (i32) ((u32) a1.x + n * (a1.xsub && a1.xadd == 1 ? 0xffff0000u : 0x10000u));
+				}
+				if (a2.xadd < 2) {
+					a2.x = (i32) ((u32) a2.x + n * (a2.xsub && a2.xadd == 1 ? 0xffff0000u : 0x10000u));
+				}
+				count -= n;
+				budget -= n;
+			}
+		}
 		for (; count && budget; count--, budget--) {
 			u32 dbit, sbit = 0, saddr = 0;
 			u32 const daddr = genAddress(dst, &dbit);

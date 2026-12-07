@@ -16,7 +16,7 @@ was made without one, and `docs/ROADMAP.md` what is left to do.
 | 68000 | Arqulators' shared 68000 (`cpu/m68k`, the one arqGEN runs on), built in `src/cpu.c` with the Jaguar's bus |
 | Graphics processor (Tom) and sound processor (Jerry) | One RISC core, `src/risc.inc`, built twice (`gpu.c`, `dsp.c`) with each chip's memory and its own few instructions. An interpreter that counts each instruction's clock ticks, and a recompiler (`src/riscjit.inc`) written with Arqulators' `emit/`, so it runs on 64-bit ARM and x86-64 |
 | Object processor | Bitmap and scaled bitmap objects at 1 to 24 bits a pixel, branch, stop and graphics processor objects, drawn a line at a time into the two line buffers |
-| Blitter | Every pixel of a blit goes through one loop: both address generators, the logic function, pattern and source data, bit and data comparators, Z buffer, Gouraud shading, clipping |
+| Blitter | One loop that every pixel can go through: both address generators, the logic function, pattern and source data, bit and data comparators, Z buffer, Gouraud shading, clipping. A fill with the pattern or a copy with nothing to test, along a row of the RAM, has a loop of its own that writes the same pixels |
 | Video | Tom's timing registers set the picture's size and rate; CRY, RGB16, mixed and 24-bit modes |
 | Jerry | Both timers, the serial sound port to two 16-bit DACs, the controllers, the cartridge's EEPROM |
 | CD unit | Butch's registers, the drive's commands, the table of contents with its sessions, data and sound through the FIFO and the serial port. The unit's own ROM reads a disc, checks its signature and starts it. Not there yet: the subcode, the unit's save memory, seek times |
@@ -30,7 +30,8 @@ deterministic, and a state saved in one loads in the others.
 
 Everything below was run with no one at the controls: a program is started and left alone, and
 what is on the screen afterwards is looked at. Nothing has been played by hand, sound has not been
-listened to. The ARM machines used are a Raspberry Pi 5 and an Anbernic RG353M handheld.
+listened to. The ARM machines used are a Raspberry Pi 5 and an Anbernic RG353M handheld; an AMD mini
+PC is the second x86-64 machine.
 
 | Check | Result |
 |---|---|
@@ -39,7 +40,7 @@ listened to. The ARM machines used are a Raspberry Pi 5 and an Anbernic RG353M h
 | The CD unit with its own ROM, 28 disc images (cue and bin), 50 seconds each, through the libretro core | The ROM reads, checks and starts every one; all 28 show their own logos, videos or title screens |
 | `riscfuzz`: the recompiler against the interpreter, on random programs with random interrupts, comparing the whole machine after each stretch | 4,000 rounds (6.8 million clock ticks) with no difference on x86-64 after the last change to the code; 40,000 rounds earlier |
 | The 64-bit ARM build, on a Raspberry Pi 5 and an RG353M handheld | `riscfuzz`: 2,000 rounds (3.4 million clock ticks) with no difference, and 6,000 more under qemu. Eight cartridges over 900 frames in all three modes, and 18 more over 600 frames in Balanced and Fast under qemu: every run the same picture and sound as the x86-64 build, on both machines. The libretro core with the CD unit's ROM, three discs over 3,000 frames: the same pictures as on x86-64, on both. `riscfuzz` on the handheld: 1,000 rounds with no difference |
-| Saving and loading a state every 60 frames | The same picture and sound as without, over 600 frames of five cartridges, in Balanced and in Fast |
+| Saving and loading a state every 60 frames | The same picture and sound as without, over 600 frames of 24 cartridges, in all three modes |
 | Exact against Balanced | Not the same frame for frame on cartridges: of four tried over 400 frames, one was. Exact has not been run over the whole library |
 
 Not run: the same library in its other file forms, the aftermarket cartridges, CHD disc images,
@@ -50,16 +51,18 @@ played:
 
 | Machine | Stretch timed | Exact | Balanced | Fast |
 |---|---|---|---|---|
-| Desktop, Intel Core i7-9700F, busy with other work (processor time) | First 900 frames of eight cartridges | 240 to 400 | 260 to 420 | 420 to 940 |
-| Raspberry Pi 5 (Cortex-A76), otherwise idle | First 900 frames of the same eight | 217 to 344 | 220 to 350 | 342 to 735 |
-| Raspberry Pi 5 | Frames 1,800 to 3,600 of the same eight (their self-running demos) | 157 to 302 | 162 to 305 | 290 to 534 |
-| Raspberry Pi 5, through the libretro core | First 3,000 frames of three discs | | | 408 to 562 |
-| RG353M (RK3566, Cortex-A55 at 1.8 GHz), otherwise idle | First 900 frames of the same eight | 52 to 87 | 52 to 88 | 75 to 176 |
-| RG353M | Frames 1,800 to 3,600 of the same eight | 39 to 79 | 40 to 78 | 65 to 133 |
-| RG353M, through the libretro core | First 3,000 frames of three discs | | | 87 to 132 |
+| Mini PC, AMD Ryzen 7 8745H, otherwise idle | First 900 frames of eight cartridges | 355 to 623 | 373 to 652 | 649 to 1,260 |
+| Mini PC | Frames 1,800 to 3,600 of the same eight (their self-running demos) | 274 to 531 | 282 to 549 | 525 to 1,154 |
+| Mini PC, through the libretro core | First 3,000 frames of three discs | | | 797 to 1,042 |
+| Raspberry Pi 5 (Cortex-A76) | First 900 frames of the same eight | 222 to 358 | 239 to 369 | 394 to 793 |
+| Raspberry Pi 5 | Frames 1,800 to 3,600 of the same eight | 181 to 333 | 187 to 340 | 380 to 634 |
+| Raspberry Pi 5, through the libretro core | First 3,000 frames of three discs | | | 498 to 623 |
+| RG353M (RK3566, Cortex-A55 at 1.8 GHz), otherwise idle | First 900 frames of the same eight | 56 to 90 | 59 to 92 | 89 to 188 |
+| RG353M | Frames 1,800 to 3,600 of the same eight | 45 to 83 | 46 to 82 | 80 to 158 |
+| RG353M, through the libretro core | First 3,000 frames of three discs | | | 104 to 146 |
 
-On the RG353M Fast is above full speed for all eight cartridges, the slowest at 65 frames a second
-over its demo; Exact and Balanced are short of 60 on four of the eight there. A frontend's picture
+On the RG353M Fast is above full speed for all eight cartridges, the slowest at 80 frames a second
+over its demo; Exact and Balanced are short of 60 on three of the eight there. A frontend's picture
 and sound cost more on top of these figures.
 
 ## Building
