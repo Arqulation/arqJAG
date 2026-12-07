@@ -31,8 +31,9 @@ struct Risc {
 	u32 fw, fwValue;
 	u32 mac;         // the last instruction was IMULTN or IMACN: no interrupt before the next
 	u32 hold[8];     // the high word of a register being written a word at a time by the 68000
-	// The same for its RAM, which the bus outside sees sixteen bits at a time: the first word of a
-	// pair written, and the long a pair's first read brought, each with the long's address (0: none).
+	// The same for its RAM, which the bus outside sees sixteen bits at a time: the last word written
+	// at a long's low address, and the long a pair's first read brought, each with the long's address
+	// (0: none).
 	u32 busHold, busHoldAt, busRead, busReadAt;
 	u64 clock;       // the time it has reached, in system clock ticks
 };

@@ -143,9 +143,11 @@ void RISC_NAME(RamWrite)(u32 a, u32 v) {
 }
 
 // The RAM from the bus outside, which is sixteen bits wide: the manual has every transfer made as a
-// pair, the low address then the high. A write's first word is held and the long goes in whole when
-// the second arrives, so the processor never sees half of one; a read's first word brings the second
-// with it. A second word with no first before it at the same long acts on the RAM as it stands.
+// pair, the low address then the high. A word written at the low address is held, whatever long it
+// is in, and a word written at the high address puts a whole long into the RAM with the held word
+// above it, so the processor never sees half of one (docs/OPEN-QUESTIONS.md, 32). A read's first
+// word brings the second with it; a second word read with no first before it at the same long reads
+// the RAM as it stands.
 static u16 RISC_NAME(RamBusRead16)(u32 a) {
 	u32 const at = a & 0xfffffc;
 	if (!(a & 2)) {
@@ -163,14 +165,16 @@ static u16 RISC_NAME(RamBusRead16)(u32 a) {
 static void RISC_NAME(RamBusWrite16)(u32 a, u16 v, u16 mask) {
 	u32 const at = a & 0xfffffc;
 	u32 const now = RISC_NAME(RamRead)(a);
-	u32 high = CHIP.busHoldAt == at ? CHIP.busHold : now >> 16;
 	if (!(a & 2)) {
+		// A byte goes in beside the other byte of a word already held for the same long, or else
+		// beside the RAM's.
+		u32 const high = CHIP.busHoldAt == at ? CHIP.busHold : now >> 16;
 		CHIP.busHold = (high & ~(u32) mask) | (v & mask);
 		CHIP.busHoldAt = at;
 		return;
 	}
 	CHIP.busHoldAt = 0;
-	RISC_NAME(RamWrite)(a, high << 16 | (now & 0xffff & ~(u32) mask) | (v & mask));
+	RISC_NAME(RamWrite)(a, CHIP.busHold << 16 | (now & 0xffff & ~(u32) mask) | (v & mask));
 }
 
 // An interrupt asked for by one of the chip's sources. One that comes while the processor is stopped
@@ -641,8 +645,13 @@ void RISC_NAME(Exec)(u32 op) {
 		RISC_NAME(Mmult)(op);
 		break;
 	case 55:  // MTOI
+		// The mantissa with its top bit (bit 23, which an IEEE single leaves unstored), negated when
+		// the sign is set: a program's own floating-point add takes it so (docs/OPEN-QUESTIONS.md, 31).
 		s = REG(m);
-		res = ((u32) ((i32) s >> 8) & 0xff800000) | (s & 0x007fffff);
+		res = 0x00800000 | (s & 0x007fffff);
+		if (s & 0x80000000) {
+			res = 0 - res;
+		}
 		REG(n) = res;
 		RISC_NAME(ZN)(res);
 		break;

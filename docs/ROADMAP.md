@@ -9,17 +9,20 @@ work.
   (the README has the count). Those that show nothing, or the wrong thing, each need the work the
   others took: finding the instruction, the interrupt or the line of the display the program
   depends on. A few show their own fault screen, which is a program telling us what it saw.
-  What is left of the 93: one homebrew cartridge whose graphics processor, after three screens,
-  sets off blits of 32,767 pixels one after another (a length worked out by its own software
-  floating point, so an instruction it uses may still be wrong); three betas and demos that stay on
-  a text screen of their own (one with its sound processor stopped); and the cartridges that are
-  slow to show anything, whose 68000 runs from ROM at the speed open question 28 gives.
+  What is left of the 93: the cartridges that are slow to show anything, whose 68000 runs from ROM
+  at the speed open question 28 gives; and one that stops a minute in, in Fast only. Its 68000 has
+  the graphics processor copy a block of code into its RAM and then run it, through a mailbox in
+  that RAM that both the 68000's main code and its video interrupt write to; in Fast the order to
+  run comes without the copy having been made. Fast's 512-tick turns are the likely cause (it
+  happens with the recompiler off too). The three betas and demos that stay on a text screen are
+  waiting for a button, and the development image's start code calls routines the image doesn't
+  hold.
 - **Play them.** A picture after 25 seconds of no input says a program starts, not that it can be
   played through. Nothing has been played by hand, and sound has only been checked as "the same in
   every mode", not listened to.
 - **The CD unit.** Its ROM reads a disc, checks it and starts it, and discs load and play their
   own video. Left: the subcode, the unit's save memory, data errors, seek times, a cartridge in
-  the unit's slot, CHD images, more than one disc (`docs/OPEN-QUESTIONS.md`, entries 30 to 36).
+  the unit's slot, CHD images, more than one disc (`docs/OPEN-QUESTIONS.md`, entries 33 to 39).
 - **The boot ROM** runs to its end and starts a cartridge. Its check of the cartridge has only
   been run on images that pass it.
 - **Hardware tests.** The other open-source Jaguar emulator's tests include some 150 small test
