@@ -69,10 +69,11 @@ work.
   or compared copies) goes a pixel at a time through the full loop.
 - **Line output:** each line's buffer is filled and converted whether or not it changed (a CRY
   pixel the same as the one before it is not converted again).
-- **Run-ahead and rewind.** A state is 2.1 MB and saves or loads in a fraction of a millisecond,
-  but loading one drops all the RISC processors' compiled code, so one frame of run-ahead costs two
-  to four frames' time on x86-64 (beyond the RK3566's reach). Keeping the code when the local RAM
-  it was made from is the same as the state's would leave little more than the frame run again.
+- **Run-ahead and rewind.** A state is 2.1 MB and saves or loads in under 0.1 ms on the mini PC, so
+  one frame of run-ahead costs what the extra frame does: about twice a frame's time. On the RG353M
+  that halves Fast's 80 to 158 frames a second, below full speed for the slowest cartridges. (A
+  state load drops the RISC processors' compiled code; keeping it when the RAM it was made from is
+  unchanged was tried and made no measurable difference.)
 - **Balanced on the recompiler.** Balanced runs the interpreter; the recompiler with a 64-tick
   quantum would give most of Fast's speed at Balanced's timing.
 
