@@ -70,7 +70,7 @@ No test was run on a real console.
    which only do no harm if they land there.
 9. **Phrase mode** is done a pixel at a time and comes to the same memory for whole phrases. The
    masks at a blit's two ends are what its pixels come to, the pointer is left at the next phrase,
-   and shading and Z step once a phrase with lane 3 the leftmost pixel. Not modelled: the faults
+   and shading and Z step once a phrase with lane 3 the leftmost pixel (54). Not modelled: the faults
    the manual lists for the blitter beyond the two the code has (pointer registers read at the
    wrong addresses; A2's Y-add tied to A1's), a blit stopped by the collision logic, BUSHI.
 10. **ADDDSEL** adds the source to the destination as signed offsets, the intensity and each of a
@@ -427,3 +427,22 @@ does (`src/jerry.c`, from `charTime` to `uartStatus`):
     at INT2 whatever is applied) still lost a character at some delay; with all of it, every
     character in two and a half minutes of linked play at delays of two to four slices is read
     within a quarter of a millisecond.
+
+## Shading and Z in the blitter
+
+54. **The intensity and Z registers, and saturation.** The manual names F0227C to F02288 Intensity 0
+    to 3 and F0228C to F02298 Z0 to Z3, and says only that each sets "the corresponding" part of the
+    computed intensity or Z registers. Here Intensity 0 and Z0 set the low sixteen bits, the part a
+    blit a pixel at a time uses (open question 4), and Intensity 3 and Z3 the high sixteen bits, the
+    first pixel of a phrase. The programs say so: one that shades a phrase at a time writes its four
+    values so that only this order gives a smooth slope, in both intensity and Z (hundreds of
+    blits, none the other way), and three that shade a pixel at a time write Intensity 0 or Z0
+    alone, with the colour in the low word of the pattern data. The other order, which the code had,
+    drew the first program's surfaces in stripes four pixels wide, shaded the others' pixels from a
+    value they never set, and left one game's sky black and its ground in streaks. Both intensity
+    and Z saturate (the manual: "clipped there, rather than wrapping round"): an intensity at 0 or
+    FF.FFFF, a Z at 0 or FFFF.FFFF, both fractions included, which the manual doesn't say. The
+    intensity increment is the low 24 bits of its register, signed, and its top byte adds to the
+    colour (the manual); with TOPBEN set the intensity's carry goes on into the colour and it does
+    not saturate. Neither the fraction at the ends nor TOPBEN's case was seen in a program here
+    (`stepLanes`, `setLane`, `src/blitter.c`).

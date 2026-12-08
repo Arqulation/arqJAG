@@ -22,7 +22,7 @@
 enum {
 	A1_BASE, A1_FLAGS, A1_CLIP, A1_PIXEL, A1_STEP, A1_FSTEP, A1_FPIXEL, A1_INC, A1_FINC, A2_BASE, A2_FLAGS, A2_MASK,
 	A2_PIXEL, A2_STEP, B_CMD, B_COUNT, B_SRCD, B_DSTD = 18, B_DSTZ = 20, B_SRCZ1 = 22, B_SRCZ2 = 24, B_PATD = 26, B_IINC = 28,
-	B_ZINC, B_STOP, B_I3, B_I2, B_I1, B_I0, B_Z3, B_Z2, B_Z1, B_Z0,
+	B_ZINC, B_STOP, B_I0, B_I1, B_I2, B_I3, B_Z0, B_Z1, B_Z2, B_Z3,
 };
 enum {
 	SRCEN = 1 << 0, SRCENZ = 1 << 1, SRCENX = 1 << 2, DSTEN = 1 << 3, DSTENZ = 1 << 4, DSTWRZ = 1 << 5, CLIP_A1 = 1 << 6,
@@ -156,16 +156,23 @@ static inline u32 addPixels(u32 s, u32 d, u32 depth) {
 }
 
 // The intensities and the Z values of the four pixels of a phrase moved on by their increments. An
-// intensity is the low byte of its pixel in the pattern data with its fraction in the source data;
-// what it carries goes into the rest of the pixel only where the two carry enables say.
+// intensity is the low byte of its pixel in the pattern data with its fraction in the source data,
+// and its increment the low 24 bits of the register, signed; the top byte adds to the colour. What
+// the intensity carries goes into the colour only where the two carry enables say; otherwise it
+// saturates, as Z does (the manual: "clipped there, rather than wrapping round").
 static void stepLanes(u32 cmd) {
 	if (cmd & GOURD) {
-		u32 const inc = B.reg[B_IINC];
+		u32 const inc = B.reg[B_IINC], add = inc & 0xffffff;
+		bool const down = inc >> 23 & 1;
 		u64 pat = 0, frac = 0;
 		for (int lane = 0; lane < 4; lane++) {
 			u32 const pix = (u32) (B.patd >> (16 * lane)) & 0xffff;
-			u32 const low = ((pix & 0xff) << 16 | ((u32) (B.srcd >> (16 * lane)) & 0xffff)) + (inc & 0xffffff);
-			u32 const mid = (pix >> 8 & 15) + (inc >> 24 & 15) + (cmd & TOPBEN ? low >> 24 : 0);
+			u32 low = ((pix & 0xff) << 16 | ((u32) (B.srcd >> (16 * lane)) & 0xffff)) + add;
+			u32 const carry = low >> 24;
+			if (!(cmd & TOPBEN) && carry != down) {
+				low = down ? 0 : 0xffffff;
+			}
+			u32 const mid = (pix >> 8 & 15) + (inc >> 24 & 15) + (cmd & TOPBEN ? carry : 0);
 			u32 const top = (pix >> 12) + (inc >> 28) + (cmd & TOPNEN ? mid >> 4 : 0);
 			pat |= (u64) ((top & 15) << 12 | (mid & 15) << 8 | (low >> 16 & 0xff)) << (16 * lane);
 			frac |= (u64) (low & 0xffff) << (16 * lane);
@@ -176,9 +183,10 @@ static void stepLanes(u32 cmd) {
 	if (cmd & GOURZ) {
 		u64 whole = 0, frac = 0;
 		for (int lane = 0; lane < 4; lane++) {
-			u32 const z = (((u32) (B.srcz1 >> (16 * lane)) & 0xffff) << 16 | ((u32) (B.srcz2 >> (16 * lane)) & 0xffff)) + B.reg[B_ZINC];
-			whole |= (u64) (z >> 16) << (16 * lane);
-			frac |= (u64) (z & 0xffff) << (16 * lane);
+			i64 z = (i64) ((((u32) (B.srcz1 >> (16 * lane)) & 0xffff) << 16 | ((u32) (B.srcz2 >> (16 * lane)) & 0xffff))) + (i32) B.reg[B_ZINC];
+			z = z < 0 ? 0 : z > 0xffffffff ? 0xffffffff : z;
+			whole |= (u64) ((u64) z >> 16) << (16 * lane);
+			frac |= (u64) ((u64) z & 0xffff) << (16 * lane);
 		}
 		B.srcz1 = whole;
 		B.srcz2 = frac;
@@ -458,7 +466,9 @@ u32 blitRead32(u32 a, int who) {
 }
 
 // An intensity or a Z value of one of a phrase's four pixels: its whole part and its fraction go to
-// that pixel's place in two of the data registers.
+// that pixel's place in two of the data registers. Intensity 0 and Z0 (the lowest addresses) are the
+// low sixteen bits, the phrase's last pixel and the one a blit a pixel at a time uses (open question
+// 54): programs that shade a phrase at a time give the first pixel's value at Intensity 3.
 static inline void setLane(u64* whole, u64 wholeMask, u64* fraction, u32 lane, u32 v) {
 	*whole = (*whole & ~(wholeMask << (16 * lane))) | (u64) (v >> 16 & wholeMask) << (16 * lane);
 	*fraction = (*fraction & ~(0xffffull << (16 * lane))) | (u64) (v & 0xffff) << (16 * lane);
@@ -476,10 +486,10 @@ void blitWrite32(u32 a, u32 v, int who) {
 		u64* const data[] = { &B.srcd, &B.dstd, &B.dstz, &B.srcz1, &B.srcz2, &B.patd };
 		u64* const p = data[(reg - B_SRCD) >> 1];
 		*p = reg & 1 ? (*p & 0xffffffffull) | (u64) v << 32 : (*p & 0xffffffff00000000ull) | v;
-	} else if (reg >= B_I3 && reg <= B_I0) {
-		setLane(&B.patd, 0xff, &B.srcd, 3 - (reg - B_I3), v);
-	} else if (reg >= B_Z3 && reg <= B_Z0) {
-		setLane(&B.srcz1, 0xffff, &B.srcz2, 3 - (reg - B_Z3), v);
+	} else if (reg >= B_I0 && reg <= B_I3) {
+		setLane(&B.patd, 0xff, &B.srcd, reg - B_I0, v);
+	} else if (reg >= B_Z0 && reg <= B_Z3) {
+		setLane(&B.srcz1, 0xffff, &B.srcz2, reg - B_Z0, v);
 	} else if (reg == B_CMD) {
 		blit(who);
 	}
