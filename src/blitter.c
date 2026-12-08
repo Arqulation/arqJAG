@@ -17,6 +17,8 @@
 
 #include "jag.h"
 
+#include <string.h>
+
 #define B jag.blit
 
 enum {
@@ -225,6 +227,138 @@ static inline void ramPixelWrite(u8* p, u32 bytes, u32 v) {
 	}
 }
 
+// ---- The 2x picture's record (struct HiRec in jag.h)
+
+// A source a blit walked, as the record keeps it: A1's window, and what the blit did with a texel
+// before writing it (the comparisons that leave a pixel unwritten, and the shading added to it).
+struct HiTex {
+	u32 base, flags, pat;
+	bool bcomp, dcomp, shaded;
+	i8 shade;
+};
+enum { HI_TEXES = 16384 };
+static struct HiTex hiTexes[HI_TEXES];
+static u16 hiSlots[HI_TEXES];  // a hash of each source: its index in hiTexes + 1
+static u32 hiTexCount;
+
+void blitHiForget(void) {
+	memset(hiSlots, 0, sizeof(hiSlots));
+	hiTexCount = 0;
+}
+
+static u32 hiTexOf(const struct HiTex* t) {
+	u32 const h = (t->base >> 3) * 2654435761u ^ t->flags * 40503u ^ t->pat * 31u ^ (u32) t->bcomp << 1 ^ (u32) t->dcomp << 2 ^
+		(u32) t->shaded << 3 ^ (u32) (u8) t->shade << 4;
+	for (;;) {
+		for (u32 i = 0; i < HI_TEXES; i++) {
+			u32 const slot = (h + i) & (HI_TEXES - 1);
+			if (!hiSlots[slot]) {
+				// Kept three quarters full at most: then the record starts again.
+				if (hiTexCount >= HI_TEXES * 3 / 4) {
+					break;
+				}
+				hiTexes[hiTexCount] = *t;
+				hiSlots[slot] = (u16) ++hiTexCount;
+				return hiTexCount;
+			}
+			const struct HiTex* o = &hiTexes[hiSlots[slot] - 1];
+			if (o->base == t->base && o->flags == t->flags && o->pat == t->pat && o->bcomp == t->bcomp && o->dcomp == t->dcomp &&
+				o->shaded == t->shaded && o->shade == t->shade) {
+				return hiSlots[slot];
+			}
+		}
+		memset(hiRec, 0, JAG_RAM_SIZE * sizeof(struct HiRec));
+		blitHiForget();
+	}
+}
+
+// A texel read without touching anything but memory: the RAM or the cartridge.
+static bool hiRead(u32 a, u32 bytes, u32* v) {
+	a &= 0xffffff;
+	const u8* p;
+	if (a + bytes <= JAG_RAM_SIZE) {
+		p = &jag.ram[a];
+	} else if (a >= 0x800000 && a - 0x800000 + bytes <= jagRomSize) {
+		p = &jagRom[a - 0x800000];
+	} else {
+		return false;
+	}
+	*v = bytes == 1 ? p[0] : (u32) p[0] << 8 | p[1];
+	return true;
+}
+
+bool blitHiSameSource(u32 a, u32 b) {
+	if (a == b) {
+		return true;
+	}
+	if (!a || !b || a > hiTexCount || b > hiTexCount) {
+		return false;
+	}
+	return hiTexes[a - 1].base == hiTexes[b - 1].base && hiTexes[a - 1].flags == hiTexes[b - 1].flags;
+}
+
+u32 blitHiTexel(u32 tex, i32 u, i32 v, u32 fallback) {
+	if (!tex || tex > hiTexCount) {
+		return fallback;
+	}
+	const struct HiTex* t = &hiTexes[tex - 1];
+	struct Gen g;
+	genSetup(&g, t->base, t->flags, 0, 0);
+	g.x = u;
+	g.y = v;
+	u32 bit, s;
+	u32 const a = genAddress(&g, &bit), bytes = g.bpp >> 3, mask = (1u << g.bpp) - 1;
+	if (!hiRead(a + (bit >> 3), bytes, &s)) {
+		return fallback;
+	}
+	if ((t->bcomp && !(s & 1)) || (t->dcomp && s == (t->pat & mask))) {
+		return fallback;
+	}
+	if (t->shaded) {
+		s = (s & ~0xffu) | saturate((i32) (s & 0xff) + t->shade, 0xff);
+	}
+	return s & mask;
+}
+
+// A pixel the blitter wrote: recorded if it is a texel of a source A1 walked (tex), forgotten if not.
+static inline void hiNote(u32 a, u32 depth, u32 w, u32 tex, const struct Gen* a1) {
+	a &= 0xffffff;
+	if ((depth != 3 && depth != 4) || a >= JAG_RAM_SIZE) {
+		return;
+	}
+	struct HiRec* r = &hiRec[a];
+	r->tex = (u16) tex;
+	if (tex) {
+		r->tag = (u16) w;
+		r->u = a1->x;
+		r->v = a1->y;
+	}
+}
+
+// The n pixels of a row a plain blit wrote, from where the row starts: a copy's take their source's
+// record with them (where the copy puts the rows as they were, each keeps its neighbours), a fill's
+// are forgotten.
+static void hiRow(bool copy, u32 dp, u32 dbit, u32 sp, u32 sbit, u32 n, u32 bpp, u32 dskip, u32 sskip) {
+	for (u32 k = 0; k < n; k++) {
+		struct HiRec* const d = &hiRec[dp + (dbit >> 3)];
+		if (copy) {
+			*d = hiRec[sp + (sbit >> 3)];
+			sbit += bpp;
+			if (sbit == 64) {
+				sbit = 0;
+				sp += sskip;
+			}
+		} else {
+			d->tex = 0;
+		}
+		dbit += bpp;
+		if (dbit == 64) {
+			dbit = 0;
+			dp += dskip;
+		}
+	}
+}
+
 static void blit(int who) {
 	u32 const cmd = B.reg[B_CMD];
 	struct Gen a1, a2;
@@ -264,6 +398,15 @@ static void blit(int who) {
 	bool const copy = !(cmd & (PATDSEL | ADDDSEL)) && lfu == 12 && (cmd & SRCEN) && src->depth == dst->depth && genAlong(src);
 	bool const plain = (fill || copy) && !(cmd & tests) && !zmode && !yadd && genAlong(dst);
 	u32 const bytes = dst->bpp >> 3;
+	// The 2x picture: a pixel copied as it is (or shaded) from a source A1 walks is recorded with where
+	// A1 stood, and any other pixel the blitter writes is forgotten.
+	bool const hi = UNLIKELY(hiRec != NULL) && (dst->depth == 3 || dst->depth == 4);
+	u32 hiTex = 0;
+	if (hi && src == &a1 && (cmd & SRCEN) && !(cmd & (PATDSEL | ADDDSEL)) && lfu == 12 && a1.depth == dst->depth) {
+		struct HiTex const t = { a1.base, B.reg[A1_FLAGS] & 0x7e3f, (u32) B.patd & dmask, !!(cmd & BCOMPEN),
+			(cmd & (DCOMPEN | CMPDST)) == DCOMPEN, !!(cmd & SRCSHADE), (i8) shade };
+		hiTex = hiTexOf(&t);
+	}
 	u64 ticks = 0, budget = 1u << 24;
 	for (; outer && budget; outer--) {
 		// A count of zero is one step of the loop: a pixel, or what is left of a phrase.
@@ -278,6 +421,7 @@ static void blit(int who) {
 			i32 const to = genRow(dst, n, &dbit), from = copy ? genRow(src, n, &sbit) : 0;
 			if (to >= 0 && from >= 0) {
 				u32 dp = (u32) to, sp = (u32) from;
+				u32 const dbit0 = dbit, sbit0 = sbit;
 				u32 const x = (u32) dst->x >> 16, dskip = 8 * dst->stride, sskip = 8 * src->stride;
 				for (u32 k = 0; k < n; k++) {
 					u32 const dx = (x + k) & (perPhrase - 1);
@@ -312,6 +456,9 @@ static void blit(int who) {
 				}
 				if (a2.xadd < 2) {
 					a2.x = (i32) ((u32) a2.x + n * (a2.xsub && a2.xadd == 1 ? 0xffff0000u : 0x10000u));
+				}
+				if (hi) {
+					hiRow(copy, (u32) to, dbit0, (u32) from, sbit0, n, dst->bpp, dskip, sskip);
 				}
 				count -= n;
 				budget -= n;
@@ -366,6 +513,9 @@ static void blit(int who) {
 					w = (lfu & 1 ? ~s & ~d : 0) | (lfu & 2 ? ~s & d : 0) | (lfu & 4 ? s & ~d : 0) | (lfu & 8 ? s & d : 0);
 				}
 				pixelWrite(daddr, dbit, dst->depth, w & dmask);
+				if (hi) {
+					hiNote(daddr + (dbit >> 3), dst->depth, w & dmask, hiTex, &a1);
+				}
 				if (cmd & DSTWRZ && dst->depth == 4) {
 					bus16w(daddr + dst->zoffs * 8 + (dbit >> 3), sz);
 				}

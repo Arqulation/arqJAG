@@ -12,6 +12,8 @@
 //     -p             a PAL console
 //     -b bios        a boot ROM to start with
 //     -s n           write every nth frame as frame-NNNNN.ppm
+//     -2             draw the 2x picture too (its frames frame-NNNNN-2x.ppm); the hash stays the
+//                    console's picture and sound, and a second one is printed for the 2x picture
 //     -o dir         where to write them (.)
 //     -a file        write the sound (16-bit stereo, 48000 Hz)
 //     -k frame:pad[:slot[:last]]
@@ -122,23 +124,31 @@ static u64 hashBytes(u64 h, const void* data, size_t size) {
 	return h;
 }
 
-static void writeFrame(const char* dir, unsigned n) {
-	char path[1024];
-	snprintf(path, sizeof(path), "%s/frame-%05u.ppm", dir, n);
+static void writePicture(const char* path, const u32* pixels, u32 width, u32 height, u32 pitch) {
 	FILE* f = fopen(path, "wb");
 	if (!f) {
 		return;
 	}
-	fprintf(f, "P6\n%u %u\n255\n", jagVideoWidth, jagVideoHeight);
-	for (u32 y = 0; y < jagVideoHeight; y++) {
-		for (u32 x = 0; x < jagVideoWidth; x++) {
-			u32 const p = jagVideo[y * JAG_VIDEO_WIDTH + x];
+	fprintf(f, "P6\n%u %u\n255\n", width, height);
+	for (u32 y = 0; y < height; y++) {
+		for (u32 x = 0; x < width; x++) {
+			u32 const p = pixels[y * pitch + x];
 			fputc((int) (p >> 16 & 0xff), f);
 			fputc((int) (p >> 8 & 0xff), f);
 			fputc((int) (p & 0xff), f);
 		}
 	}
 	fclose(f);
+}
+
+static void writeFrame(const char* dir, unsigned n) {
+	char path[1024];
+	snprintf(path, sizeof(path), "%s/frame-%05u.ppm", dir, n);
+	writePicture(path, jagVideo, jagVideoWidth, jagVideoHeight, JAG_VIDEO_WIDTH);
+	if (jagHiRes) {
+		snprintf(path, sizeof(path), "%s/frame-%05u-2x.ppm", dir, n);
+		writePicture(path, jagVideoHi, 2 * jagVideoWidth, 2 * jagVideoHeight, JAG_HI_WIDTH);
+	}
 }
 
 static u64 phraseAt(u32 a) {
@@ -199,7 +209,7 @@ int main(int argc, char** argv) {
 		int turn;
 	} turn[16];
 	int mode = MODE_BALANCED;
-	bool pal = false, states = false, list = false, eeShow = false;
+	bool pal = false, states = false, list = false, eeShow = false, hires = false;
 	int eeBits = 0;
 	const char* link = NULL;
 	const char *bios = NULL, *dir = ".", *audio = NULL, *program = NULL, *ram = NULL, *eeprom = NULL;
@@ -213,6 +223,8 @@ int main(int argc, char** argv) {
 			pal = true;
 		} else if (!strcmp(argv[i], "-t")) {
 			states = true;
+		} else if (!strcmp(argv[i], "-2")) {
+			hires = true;
 		} else if (!strcmp(argv[i], "-l")) {
 			list = true;
 		} else if (!strcmp(argv[i], "-b") && i + 1 < argc) {
@@ -268,7 +280,7 @@ int main(int argc, char** argv) {
 		}
 	}
 	if (!program) {
-		fprintf(stderr, "usage: jagrun [-f frames] [-m exact|balanced|fast] [-p] [-b bios] [-s n] [-o dir] [-a file] [-k frame:pad[:slot[:last]]] [-T mask] [-R mask] [-w from:last:turn[:port]] [-t] [-l] [-r file] [-e file] [-E bits] [-L in:out[:n]] program\n");
+		fprintf(stderr, "usage: jagrun [-f frames] [-m exact|balanced|fast] [-p] [-2] [-b bios] [-s n] [-o dir] [-a file] [-k frame:pad[:slot[:last]]] [-T mask] [-R mask] [-w from:last:turn[:port]] [-t] [-l] [-r file] [-e file] [-E bits] [-L in:out[:n]] program\n");
 		return 2;
 	}
 	size_t size, biosSize = 0;
@@ -331,7 +343,10 @@ int main(int argc, char** argv) {
 	}
 	FILE* sound = audio ? fopen(audio, "wb") : NULL;
 	void* state = states ? malloc(jagStateSize()) : NULL;
-	u64 hash = 0xcbf29ce484222325ull;
+	u64 hash = 0xcbf29ce484222325ull, hash2 = 0xcbf29ce484222325ull;
+	if (hires) {
+		jagSetHiRes(true);
+	}
 	struct timespec begin, end;
 	clock_gettime(CLOCK_MONOTONIC, &begin);
 	for (unsigned n = 0; n < frames; n++) {
@@ -352,6 +367,11 @@ int main(int argc, char** argv) {
 			hash = hashBytes(hash, jagVideo + y * JAG_VIDEO_WIDTH, jagVideoWidth * sizeof(u32));
 		}
 		hash = hashBytes(hash, jagAudio, jagAudioCount * 2 * sizeof(i16));
+		if (jagHiRes) {
+			for (u32 y = 0; y < 2 * jagVideoHeight; y++) {
+				hash2 = hashBytes(hash2, jagVideoHi + y * JAG_HI_WIDTH, 2 * jagVideoWidth * sizeof(u32));
+			}
+		}
 		if (sound) {
 			fwrite(jagAudio, 2 * sizeof(i16), jagAudioCount, sound);
 		}
@@ -373,6 +393,9 @@ int main(int argc, char** argv) {
 	}
 	printf("%u frames %ux%u hash %016llx  %.2f s (%.1f frames a second)\n", frames, jagVideoWidth, jagVideoHeight, (unsigned long long) hash,
 		seconds, frames / (seconds > 0 ? seconds : 1));
+	if (jagHiRes) {
+		printf("2x hash %016llx\n", (unsigned long long) hash2);
+	}
 	printf("68000 pc %06x  gpu pc %06x %s  dsp pc %06x %s\n", jag.cpu.m68k.r.pc, jag.gpu.pc, jag.gpu.go ? "running" : "stopped", jag.dsp.pc,
 		jag.dsp.go ? "running" : "stopped");
 	if (list) {

@@ -221,6 +221,14 @@ extern i32 jagWaveRom[1024];
 // pixel is.
 extern u32* jagVideo;
 extern u32 jagVideoWidth, jagVideoHeight, jagVideoPixel;
+// The picture at twice the resolution, drawn beside the console's when jagHiRes is on: jagVideoHi holds
+// JAG_HI_WIDTH * JAG_HI_HEIGHT pixels, of which the first 2 * jagVideoWidth by 2 * jagVideoHeight are
+// the last field's. It changes only what is shown: nothing of it is in the console or its states, and
+// it can be turned on and off at any time (jagSetHiRes).
+enum { JAG_HI_WIDTH = 2 * JAG_VIDEO_WIDTH, JAG_HI_HEIGHT = 2 * JAG_VIDEO_HEIGHT };
+extern u32* jagVideoHi;
+extern bool jagHiRes;
+void jagSetHiRes(bool on);
 // The field's sound: jagAudioCount stereo pairs at JAG_AUDIO_RATE.
 extern i16 jagAudio[JAG_AUDIO_MAX * 2];
 extern u32 jagAudioCount;
@@ -299,6 +307,22 @@ static inline void ramWrite32(u32 a, u32 v) {
 	ramWrite16(a, (u16) (v >> 16));
 	ramWrite16(a + 2, (u16) v);
 }
+
+// The 2x picture's record of the RAM, one entry for each byte a pixel of 8 or 16 bits can start at,
+// NULL while the 2x picture is off. A pixel a blit wrote from a source A1 walked (a texture) keeps
+// which source (tex, from 1; 0 none) and where A1 stood when it was read (16.16); tag is the pixel as
+// written, so one written since by anything else is known by no longer matching it.
+struct HiRec {
+	u16 tag, tex;
+	i32 u, v;
+};
+extern struct HiRec* hiRec;
+// blitter.c: the texel at (u, v) of a source a blit recorded, as that blit would have written it, or
+// `fallback` where it would have written nothing.
+u32 blitHiTexel(u32 tex, i32 u, i32 v, u32 fallback);
+// Whether two recorded sources are the same picture (drawn with different shading, say).
+bool blitHiSameSource(u32 a, u32 b);
+void blitHiForget(void);
 
 // cpu.c
 void cpuPower(void);

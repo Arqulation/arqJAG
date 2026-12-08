@@ -152,6 +152,14 @@ keeping step until the next connection: each then takes what the other sends as 
 game decides whether its link held. With it off, netplay
 shares one console between the players as usual.
 
+The Resolution option draws the picture at 2x, beside the console's, which goes on as it was: the
+game runs the same, and states, replays and the link cable are unaffected. The blitter keeps, for
+each pixel it copies from a picture it walks (a textured wall, floor or sprite), where in that
+picture the pixel came from; the 2x picture samples each such pixel's other three quarters half way
+to its neighbours' places, and draws an object the object processor shrinks with the pixels and
+lines the console leaves out. Everything else is the console's picture enlarged. A texture the
+graphics processor draws by itself, not through the blitter, gains nothing.
+
 ## Sources
 
 The machine is written from Atari's own documents (the Jaguar Technical Reference Manual, revision

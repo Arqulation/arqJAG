@@ -19,6 +19,10 @@ const u8* jagBios;
 i32 jagWaveRom[1024];
 u32* jagVideo;
 u32 jagVideoWidth, jagVideoHeight, jagVideoPixel;
+u32* jagVideoHi;
+bool jagHiRes;
+struct HiRec* hiRec;
+static struct HiRec* hiRecStore;
 i16 jagAudio[JAG_AUDIO_MAX * 2];
 u32 jagAudioCount;
 u8 jagPort[2];
@@ -225,6 +229,30 @@ void jagRunFrame(void) {
 	jerryAudioFrame();
 }
 
+// ---- The 2x picture
+
+// Its memory is taken the first time it is turned on and kept. Turned on again, it starts from no
+// record: blits made while it was off didn't keep the record up to date.
+void jagSetHiRes(bool on) {
+	if (on && !hiRecStore) {
+		jagVideoHi = calloc((size_t) JAG_HI_WIDTH * JAG_HI_HEIGHT, sizeof(u32));
+		hiRecStore = calloc(JAG_RAM_SIZE, sizeof(struct HiRec));
+		if (!jagVideoHi || !hiRecStore) {
+			free(jagVideoHi);
+			free(hiRecStore);
+			jagVideoHi = NULL;
+			hiRecStore = NULL;
+			on = false;
+		}
+	}
+	if (on && !jagHiRes) {
+		memset(hiRecStore, 0, JAG_RAM_SIZE * sizeof(struct HiRec));
+		blitHiForget();
+	}
+	jagHiRes = on;
+	hiRec = on ? hiRecStore : NULL;
+}
+
 // ---- Cartridges and programs
 
 void jagInit(void) {
@@ -335,6 +363,10 @@ static bool loadCartridgeProgram(const u8* code, size_t have, u32 size, u32 load
 
 bool jagLoad(const u8* data, size_t size) {
 	unload();
+	if (hiRec) {
+		memset(hiRec, 0, JAG_RAM_SIZE * sizeof(struct HiRec));
+		blitHiForget();
+	}
 	if (!data || !size) {
 		runAddress = 0;
 		return true;

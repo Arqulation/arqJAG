@@ -100,6 +100,30 @@ work.
 - **Balanced on the recompiler.** Balanced runs the interpreter; the recompiler with a 64-tick
   quantum would give most of Fast's speed at Balanced's timing.
 
+## Enhancements
+
+Each leaves the console's memory and timing as they are: only what is shown changes, so states,
+replays and the link cable are unaffected and it can be turned on and off at any time.
+
+- **Scaling the picture.** Made: the standalone app's Sharp, Smooth, Sharp Smooth and SGSR filters
+  and integer scaling, and the frontend's shaders through the libretro core.
+- **Drawing at twice the resolution.** The graphics processor works out a polygon's edges and hands
+  the blitter whole-pixel spans, so a polygon drawn at 2x is the same as one scaled up: its edges
+  gain nothing. What can gain is what samples a picture in finer steps than the screen keeps: a blit
+  that walks its source (a texture) and an object the object processor draws smaller. A count over the
+  cartridges' first minute found texture walks in about 15 of them, most of the 3D ones, and objects
+  drawn smaller in about 15 more; the discs' first minute is their own video. Made: the Resolution
+  option (`jagrun -2`, README). Left: a texture the graphics processor draws itself is shown as the
+  console's, enlarged; a pixel the 68000 or a RISC processor overwrote with the value it had keeps
+  its record; a texture kept as a strip is sharpened one way only; the 2x picture's cost on the
+  handhelds; and the standalone app's own scaling filters at 2x.
+- **Texture dumping and replacement**, once there is a 2x picture to put them in.
+- **Shading at more than eight bits.** Not planned: the blitter's intensity is eight bits whole and
+  sixteen of fraction, but a 24-bit picture shows no more than the eight, so keeping the fraction
+  changes next to no pixels.
+- **Widescreen.** A game's view is set by its own code, so a wider one means changing each game;
+  not planned for the core.
+
 ## The rest of the family's kit
 
 - **The shared 68000's split form** (`M68K_SPLIT`) is worth timing here: it is said to halve the

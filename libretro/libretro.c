@@ -28,11 +28,13 @@ static bool loaded, pal;
 static uint8_t* bootRom;
 static struct Disc* disc;
 static uint32_t lastWidth, lastHeight;
+static bool lastHi;
 
 // The options in Arqulators' layout (docs/OPTIONS.md there): the sections in its order, and the
 // definitions in the order of their sections. Keys and value strings never change.
 static struct retro_core_option_v2_category optionCategories[] = {
 	{ "system", "System", "The machine: how it is emulated, its TV standard and its boot ROM." },
+	{ "video", "Video", "The picture." },
 	{ "input", "Input", "The controllers." },
 	{ "link", "Link", "Two consoles linked by a cable." },
 	{ "media", "Media and Saves", "The cartridge's save chip." },
@@ -53,6 +55,12 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"Start through the console's boot ROM, jagboot.rom in the system folder, with its logo. Off sets the "
 		"console up as the boot ROM leaves it and starts the game at once. Applies on Restart.",
 		NULL, "system", { { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "disabled" },
+	{ "arq_jag_resolution", "Resolution", NULL,
+		"How many times the console's resolution the picture is drawn at. At 2x textured walls, floors and "
+		"other surfaces a game draws from a picture it walks in fractions, and objects drawn smaller than they "
+		"are, show detail the console's picture leaves out; everything else is as the console draws it, "
+		"enlarged. The game runs as it does at 1x.",
+		NULL, "video", { { "1x", NULL }, { "2x", NULL }, { NULL, NULL } }, "1x" },
 	{ "arq_jag_port1", "Port 1", NULL,
 		"What is plugged into the first controller port. A Team Tap takes four controllers, the first this "
 		"player's and the others players 3 to 5. A rotary controller is turned with the mouse or the left stick, "
@@ -316,10 +324,11 @@ static double fieldRate(void) {
 }
 
 static void geometry(struct retro_game_geometry* g) {
-	g->base_width = jagVideoWidth ? jagVideoWidth : 320;
-	g->base_height = jagVideoHeight ? jagVideoHeight : 240;
-	g->max_width = JAG_VIDEO_WIDTH;
-	g->max_height = JAG_VIDEO_HEIGHT;
+	u32 const scale = jagHiRes ? 2 : 1;
+	g->base_width = scale * (jagVideoWidth ? jagVideoWidth : 320);
+	g->base_height = scale * (jagVideoHeight ? jagVideoHeight : 240);
+	g->max_width = JAG_HI_WIDTH;
+	g->max_height = JAG_HI_HEIGHT;
 	g->aspect_ratio = 4.0f / 3.0f;
 }
 
@@ -328,8 +337,9 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 	geometry(&info->geometry);
 	info->timing.fps = fieldRate();
 	info->timing.sample_rate = JAG_AUDIO_RATE;
-	lastWidth = info->geometry.base_width;
-	lastHeight = info->geometry.base_height;
+	lastWidth = jagVideoWidth;
+	lastHeight = jagVideoHeight;
+	lastHi = jagHiRes;
 }
 
 void retro_set_controller_port_device(unsigned port, unsigned device) {
@@ -780,15 +790,21 @@ void retro_run(void) {
 	for (unsigned port = 0; port < 2; port++) {
 		jagRotaryTurn[port] = jagPort[port] == JAG_PORT_ROTARY ? rotaryTurn(port) : 0;
 	}
+	jagSetHiRes(optionIs(environ_cb, "arq_jag_resolution", "2x"));
 	jagRunFrame();
-	if (jagVideoWidth != lastWidth || jagVideoHeight != lastHeight) {
+	if (jagVideoWidth != lastWidth || jagVideoHeight != lastHeight || jagHiRes != lastHi) {
 		struct retro_game_geometry g;
 		geometry(&g);
 		environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &g);
 		lastWidth = jagVideoWidth;
 		lastHeight = jagVideoHeight;
+		lastHi = jagHiRes;
 	}
-	video_cb(jagVideo, jagVideoWidth, jagVideoHeight, JAG_VIDEO_WIDTH * sizeof(u32));
+	if (jagHiRes) {
+		video_cb(jagVideoHi, 2 * jagVideoWidth, 2 * jagVideoHeight, JAG_HI_WIDTH * sizeof(u32));
+	} else {
+		video_cb(jagVideo, jagVideoWidth, jagVideoHeight, JAG_VIDEO_WIDTH * sizeof(u32));
+	}
 	if (jagAudioCount) {
 		audio_batch_cb(jagAudio, jagAudioCount);
 	}

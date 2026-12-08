@@ -288,6 +288,219 @@ static u32 opBitmap(u64 p1, u32 data, u32 hscale) {
 	return fetched;
 }
 
+// ---- The 2x picture (jag.h): each line the object processor draws is drawn again at twice the
+// resolution, into two rows of a line buffer twice as wide, one pair for each of the console's two
+// line buffers. A line a processor wrote into the console's line buffer is shown as the console's,
+// each pixel doubled.
+static u16 hiLbuf[2][2][2 * JAG_LBUF];
+static bool hiTouched[2];
+
+// The record of the pixel of 8 or 16 bits at a, if it is still the pixel there.
+static inline const struct HiRec* hiLive(u32 a, u32 depth) {
+	a &= 0xffffff;
+	if (a + 2 > JAG_RAM_SIZE) {
+		return NULL;
+	}
+	const struct HiRec* r = &hiRec[a];
+	if (!r->tex) {
+		return NULL;
+	}
+	u32 const v = depth == 4 ? (u32) jag.ram[a] << 8 | jag.ram[a + 1] : jag.ram[a];
+	return r->tag == v ? r : NULL;
+}
+
+// How far a neighbour's place in its source is from p's, if it was drawn from the same picture.
+static inline bool hiStep(const struct HiRec* p, const struct HiRec* n, i32* u, i32* v) {
+	if (!p || !n || !blitHiSameSource(p->tex, n->tex)) {
+		return false;
+	}
+	*u = (i32) ((u32) n->u - (u32) p->u);
+	*v = (i32) ((u32) n->v - (u32) p->v);
+	return true;
+}
+
+static inline bool hiAlike(i32 a, i32 b) {
+	i32 const tolerance = ((a < 0 ? -a : a) + (b < 0 ? -b : b)) / 4 + 0x4000;
+	return a - b <= tolerance && b - a <= tolerance;
+}
+
+// The step from p's place in its source to its neighbour n's, if n was drawn from the same picture
+// near it, and the step is like the one from the pixel before p to p, or from n to the one after n:
+// along a surface the steps change slowly. A step of more than 16 texels, or one unlike those beside
+// it, is a jump: a picture that repeats (a tiled floor) is drawn in pieces that end where it would
+// wrap round, and two surfaces may meet that share a picture.
+static inline bool hiNear(const struct HiRec* p, const struct HiRec* n, const struct HiRec* after, const struct HiRec* before, i32* u,
+	i32* v) {
+	i32 u2, v2;
+	if (!hiStep(p, n, u, v) || *u > 0x100000 || *u < -0x100000 || *v > 0x100000 || *v < -0x100000) {
+		return false;
+	}
+	return (hiStep(n, after, &u2, &v2) && hiAlike(*u, u2) && hiAlike(*v, v2)) ||
+		(hiStep(before, p, &u2, &v2) && hiAlike(*u, u2) && hiAlike(*v, v2));
+}
+
+static inline i64 hiLength(i64 u, i64 v) {
+	u = u < 0 ? -u : u;
+	v = v < 0 ? -v : v;
+	return u > v ? u : v;
+}
+
+// A step along one way across the picture for hiQuarter's test: to the neighbour ahead, or else from
+// the one behind.
+static inline bool hiWay(const struct HiRec* p, const struct HiRec* ahead, const struct HiRec* behind, i32* u, i32* v) {
+	return hiStep(p, ahead, u, v) || hiStep(behind, p, u, v);
+}
+
+// The neighbours hiQuarter looks at: on the right, the one after it and on the left; below, the one
+// below that and above.
+enum { HI_RIGHT, HI_RIGHT2, HI_LEFT, HI_BELOW, HI_BELOW2, HI_ABOVE, HI_AROUND };
+
+// A quarter of the pixel at a (value, as the console has it): the right half if hx, the lower if sy.
+// A pixel a blit drew from a source it walked is sampled half way to its neighbour on the right and
+// to the one below (hiNear); any other is as it is. Nothing is sampled beyond a pixel's neighbours,
+// where the picture may have wrapped round.
+//
+// Across a surface and down it the places in a picture move in different directions. Where they move
+// the same way, the picture is kept as a strip (a sprite stored a column after another, addressed
+// as one long row): of the two steps only the shorter goes to a neighbouring texel, and the longer
+// jumps to another column of the strip.
+static u32 hiQuarter(u32 value, u32 depth, u32 a, const u32 around[HI_AROUND], u32 hx, u32 sy) {
+	const struct HiRec* p = hiLive(a, depth);
+	if (!p) {
+		return value;
+	}
+	const struct HiRec* const right = hiLive(around[HI_RIGHT], depth);
+	const struct HiRec* const left = hiLive(around[HI_LEFT], depth);
+	const struct HiRec* const below = hiLive(around[HI_BELOW], depth);
+	const struct HiRec* const above = hiLive(around[HI_ABOVE], depth);
+	i32 hu, hv, wu, wv, tu, tv;
+	bool across = hiNear(p, right, hiLive(around[HI_RIGHT2], depth), left, &hu, &hv);
+	bool down = hiNear(p, below, hiLive(around[HI_BELOW2], depth), above, &wu, &wv);
+	// Each step taken is tested against the other way's, whether or not that one is taken.
+	if (across && hiWay(p, below, above, &tu, &tv)) {
+		i64 const cross = (i64) hu * tv - (i64) hv * tu, h = hiLength(hu, hv), w = hiLength(tu, tv);
+		across = (cross < 0 ? -cross : cross) >= h * w / 4 || h <= w;
+	}
+	if (down && hiWay(p, right, left, &tu, &tv)) {
+		i64 const cross = (i64) wu * tv - (i64) wv * tu, w = hiLength(wu, wv), h = hiLength(tu, tv);
+		down = (cross < 0 ? -cross : cross) >= h * w / 4 || w <= h;
+	}
+	i32 du = 0, dv = 0;
+	if (hx && across) {
+		du += hu / 2;
+		dv += hv / 2;
+	}
+	if (sy && down) {
+		du += wu / 2;
+		dv += wv / 2;
+	}
+	if (!du && !dv) {
+		return value;
+	}
+	return blitHiTexel(p->tex, p->u + du, p->v + dv, value);
+}
+
+// Where pixel k of an object's line is, counted from the start of the phrase at pa (k may be outside
+// it, either way).
+static inline u32 hiPixelAt(u32 pa, i32 k, u32 perPhrase, u32 bytes, u32 pitch) {
+	i32 const phrase = k >= 0 ? k / (i32) perPhrase : -(i32) ((u32) (-k + (i32) perPhrase - 1) / perPhrase);
+	return pa + (u32) (phrase * (i32) pitch * 8) + (u32) (k - phrase * (i32) perPhrase) * bytes;
+}
+
+// One line of a bitmap object drawn again into the 2x line buffer: each of its pixels as two across,
+// each half of its line as one of the two rows. Row s draws half sub[s] (0 upper, 1 lower) of the
+// object's line of data at data[s]; next is how far apart its lines are.
+static void opBitmapHi(u64 p1, const u32 data[2], const u32 sub[2], u32 next, u32 hscale) {
+	i32 x0 = (i32) (p1 & 0xfff);
+	if (x0 & 0x800) {
+		x0 -= 0x1000;
+	}
+	u32 const depth = p1 >> 12 & 7, pitch = p1 >> 15 & 7, iwidth = p1 >> 28 & 0x3ff;
+	bool const reflect = p1 >> 45 & 1, rmw = p1 >> 46 & 1, trans = p1 >> 47 & 1;
+	if (depth > 5) {
+		return;
+	}
+	u32 const bpp = 1u << depth, perPhrase = 64 >> depth, bytes = bpp >> 3;
+	u64 const mask = bpp == 32 ? 0xffffffffu : (1u << bpp) - 1;
+	u32 const base = (u32) (p1 >> 38 & 0x7f) << 1 & ~(u32) mask & 0xff;
+	i32 const step = reflect ? -1 : 1, limit = 2 * (depth == 5 ? JAG_LBUF / 2 : JAG_LBUF);
+	bool const sampled = depth == 3 || depth == 4;
+	for (u32 s = 0; s < 2; s++) {
+		u16* const buffer = hiLbuf[T.writing][s];
+		// Mirrored, the first pixel's first half is the right one of the two it becomes.
+		i32 x = 2 * x0 + (reflect ? 1 : 0);
+		u32 remainder = 0x20, skip = (u32) (p1 >> 49 & 0x3f) >> depth, at = data[s];
+		for (u32 i = 0; i < iwidth; i++) {
+			if (step > 0 ? x >= limit : x < 0) {
+				break;
+			}
+			u64 const phrase = opPhrase(at);
+			u32 const pa = at & 0xfffff8;
+			for (u32 k = skip; k < perPhrase; k++) {
+				u32 const pix = (u32) (phrase >> (64 - bpp * (k + 1)) & mask);
+				u32 const a = pa + k * bytes;
+				for (u32 hx = 0; hx < 2; hx++) {
+					u32 v = pix;
+					if (sampled && (hx | sub[s])) {
+						u32 const around[HI_AROUND] = { hiPixelAt(pa, (i32) k + 1, perPhrase, bytes, pitch),
+							hiPixelAt(pa, (i32) k + 2, perPhrase, bytes, pitch), hiPixelAt(pa, (i32) k - 1, perPhrase, bytes, pitch), a + next,
+							a + 2 * next, a - next };
+						v = hiQuarter(pix, depth, a, around, hx, sub[s]);
+					}
+					for (; remainder >= 0x20; remainder -= 0x20, x += step) {
+						if (x < 0 || x >= limit || (trans && !v)) {
+							continue;
+						}
+						if (depth == 5) {
+							buffer[2 * x] = (u16) (v >> 16);
+							buffer[2 * x + 1] = (u16) v;
+						} else {
+							u16 const colour = depth < 4 ? T.clut[base | v] : (u16) v;
+							buffer[x] = rmw ? opBlend(buffer[x], colour) : colour;
+						}
+					}
+					remainder += hscale;
+				}
+			}
+			skip = 0;
+			at += pitch * 8;
+		}
+	}
+}
+
+// A scaled object's line at 2x. The upper row is the line of data the console draws; the lower one is
+// half way to the line it draws next, so an object drawn smaller shows the lines the console passes
+// over, and one drawn larger the lower half of its line on the display lines after the first half's.
+static void opScaledHi(u64 p1, u64 p2, u32 data, u32 height, u32 next, u32 hscale) {
+	u32 const vscale = p2 >> 8 & 0xff, field = p2 >> 16 & 0xff;
+	// The lines of data passed over before the next display line, as opRun goes on to it.
+	u32 skipped = 0, left = height;
+	for (i32 r = (i32) field - 0x20; r < 0 && vscale && left; r += (i32) vscale, left--) {
+		skipped++;
+	}
+	// How far down its line of data this display line starts, and half a display line on, in halves.
+	u32 halves[2];
+	for (u32 s = 0; s < 2; s++) {
+		i32 const pos = (vscale > field ? (i32) (vscale - field) : 0) + 16 * (i32) s;
+		u32 const h = vscale ? (u32) (2 * pos) / vscale : s;
+		halves[s] = h > 1 ? 1 : h;
+	}
+	if (skipped) {
+		halves[1] = skipped;
+	}
+	u32 d[2], sub[2];
+	for (u32 s = 0; s < 2; s++) {
+		u32 line = halves[s] >> 1;
+		sub[s] = halves[s] & 1;
+		if (line >= height) {
+			line = height - 1;
+			sub[s] = 1;
+		}
+		d[s] = data + line * next;
+	}
+	opBitmapHi(p1, d, sub, next, hscale);
+}
+
 // The list from where it was left, until a stop object, a graphics processor object (which waits for
 // the flag register to be written) or too many objects for one line. What it fetched holds the 68000
 // off the bus.
@@ -313,6 +526,10 @@ static void opRun(void) {
 				u32 const dwidth = p1 >> 18 & 0x3ff;
 				if ((p0 & 7) == 0) {
 					ticks += 3 + 3 * opBitmap(p1, data, 0x20);
+					if (UNLIKELY(jagHiRes)) {
+						u32 const d[2] = { data, data }, sub[2] = { 0, 1 };
+						opBitmapHi(p1, d, sub, dwidth * 8, 0x20);
+					}
 					height--;
 					data += dwidth * 8;
 				} else {
@@ -323,6 +540,9 @@ static void opRun(void) {
 					u32 const hscale = p2 & 0xff, vscale = p2 >> 8 & 0xff;
 					i32 remainder = (i32) (p2 >> 16 & 0xff) - 0x20;
 					ticks += 6 + 3 * opBitmap(p1, data, hscale);
+					if (UNLIKELY(jagHiRes)) {
+						opScaledHi(p1, p2, data, height, dwidth * 8, hscale);
+					}
 					while (remainder < 0 && vscale && height) {
 						remainder += (i32) vscale;
 						height--;
@@ -449,47 +669,11 @@ static void geometry(void) {
 	}
 }
 
-// The line buffer just written, as the picture's row for its line.
-static void showLine(void) {
-	if (T.opVc < T.top) {
-		return;
-	}
-	u32 const row = (u32) (T.opVc - T.top) >> 1;
-	if (row >= T.height || !jagVideo) {
-		return;
-	}
-	u32* out = jagVideo + row * JAG_VIDEO_WIDTH;
-	u32 const vmode = T.reg[T_VMODE];
-	if (!(vmode & 1)) {
-		memset(out, 0, T.width * sizeof(u32));
-		return;
-	}
-	u32 const border = (u32) (T.reg[T_BORD1] & 0xff) << 16 | (u32) (T.reg[T_BORD1] >> 8) << 8 | (T.reg[T_BORD2] & 0xff);
-	u32 const from = T.lineActive ? displayFrom : T.width, to = T.lineActive ? displayTo : T.width;
-	for (u32 x = 0; x < from && x < T.width; x++) {
-		out[x] = border;
-	}
-	for (u32 x = to; x < T.width; x++) {
-		out[x] = border;
-	}
-	if (!T.lineActive) {
-		return;
-	}
-	const u16* buffer = T.lbuf[T.writing];
-	// The pixels the window's left edge cuts off the front of the line buffer.
-	u32 const half = halfLine(), begin = across(T.reg[T_HDB1], half);
-	// This line's pixels may be wider than the picture's: across counts sixteenths of one of them.
-	u32 const mine = (vmode >> 9 & 7) + 1u, step = 16 * T.pixelWidth / mine;
-	if (!T.finest || mine < T.finest) {
-		T.finest = (u16) mine;
-	}
-	u32 at = begin < T.left ? 16 * (T.left - begin) / mine : 0;
-	at += (from - displayFrom) * step;
+// A line buffer's pixels as a row of the picture, from x to `to`: at is the place in the buffer in
+// sixteenths of a pixel and step how far it goes for each pixel of the row; the place only goes up
+// along the row, and where it reaches limit the buffer has run out. Returns where it ran out.
+static inline u32 convertLine(u32* out, const u16* buffer, u32 x, u32 to, u32 at, u32 step, u32 limit, u32 vmode) {
 	u32 const mode = vmode >> 1 & 3;
-	// The place in the buffer only goes up along the line: the pixels before it runs out of the
-	// buffer, then the border.
-	u32 const limit = (mode == 1 ? JAG_LBUF / 2 : JAG_LBUF) << 4;
-	u32 x = from;
 	if (mode == 1) {
 		// 24-bit: green and red in one word, blue in the next.
 		for (; x < to && at < limit; x++, at += step) {
@@ -518,8 +702,118 @@ static void showLine(void) {
 			out[x] = rgb16(buffer[at >> 4]);
 		}
 	}
+	return x;
+}
+
+// A pixel of a line buffer as a colour, in the colour mode VMODE gives.
+static inline u32 colourAt(const u16* buffer, u32 index, u32 vmode) {
+	u32 const mode = vmode >> 1 & 3;
+	if (mode == 1) {
+		u32 const high = buffer[2 * index], low = buffer[2 * index + 1];
+		return (high & 0xff) << 16 | (high >> 8) << 8 | (low & 0xff);
+	}
+	u16 const pix = buffer[index];
+	if (vmode & 0x100) {
+		return pix & 1 ? rgb16(pix & 0xfffe) : cry(pix);
+	}
+	return mode == 0 ? cry(pix) : rgb16(pix);
+}
+
+// A row of the 2x picture from the 2x line buffer, from x to `to` in the console's columns. Each
+// column shows a part of the pixel the console shows there, so the 2x picture lies on the console's
+// however its pixels are placed: a column a pixel wide or more, the pixel's two halves; a narrower
+// one, the half (or halves) of the pixel it covers. Returns where the buffer ran out.
+static u32 convertLineHi(u32* out, const u16* buffer, u32 x, u32 to, u32 at, u32 step, u32 limit, u32 vmode) {
+	for (; x < to && at < limit; x++, at += step) {
+		u32 const index = 2 * (at >> 4), part = at & 15;
+		u32 left = index, right = index + 1;
+		if (step < 16) {
+			left += part >= 8;
+			right = index + (part + step / 2 >= 8);
+		}
+		out[2 * x] = colourAt(buffer, left, vmode);
+		out[2 * x + 1] = colourAt(buffer, right, vmode);
+	}
+	return x;
+}
+
+// The 2x picture's two rows for a row of the console's picture, each of its pixels doubled.
+static void hiDouble(u32 row, const u32* out) {
+	u32* hi = jagVideoHi + 2 * row * JAG_HI_WIDTH;
+	for (u32 x = 0; x < T.width; x++) {
+		hi[2 * x] = hi[2 * x + 1] = out[x];
+	}
+	memcpy(hi + JAG_HI_WIDTH, hi, 2 * T.width * sizeof(u32));
+}
+
+// The line buffer just written, as the picture's row for its line; and at 2x, the 2x line buffer as
+// two rows of the 2x picture, made the same way.
+static void showLine(void) {
+	if (T.opVc < T.top) {
+		return;
+	}
+	u32 const row = (u32) (T.opVc - T.top) >> 1;
+	if (row >= T.height || !jagVideo) {
+		return;
+	}
+	u32* out = jagVideo + row * JAG_VIDEO_WIDTH;
+	u32 const vmode = T.reg[T_VMODE];
+	if (!(vmode & 1)) {
+		memset(out, 0, T.width * sizeof(u32));
+		if (UNLIKELY(jagHiRes)) {
+			hiDouble(row, out);
+		}
+		return;
+	}
+	u32 const border = (u32) (T.reg[T_BORD1] & 0xff) << 16 | (u32) (T.reg[T_BORD1] >> 8) << 8 | (T.reg[T_BORD2] & 0xff);
+	u32 const from = T.lineActive ? displayFrom : T.width, to = T.lineActive ? displayTo : T.width;
+	for (u32 x = 0; x < from && x < T.width; x++) {
+		out[x] = border;
+	}
+	for (u32 x = to; x < T.width; x++) {
+		out[x] = border;
+	}
+	if (!T.lineActive) {
+		if (UNLIKELY(jagHiRes)) {
+			hiDouble(row, out);
+		}
+		return;
+	}
+	const u16* buffer = T.lbuf[T.writing];
+	// The pixels the window's left edge cuts off the front of the line buffer.
+	u32 const half = halfLine(), begin = across(T.reg[T_HDB1], half);
+	// This line's pixels may be wider than the picture's: across counts sixteenths of one of them.
+	u32 const mine = (vmode >> 9 & 7) + 1u, step = 16 * T.pixelWidth / mine;
+	if (!T.finest || mine < T.finest) {
+		T.finest = (u16) mine;
+	}
+	u32 at = begin < T.left ? 16 * (T.left - begin) / mine : 0;
+	at += (from - displayFrom) * step;
+	u32 const mode = vmode >> 1 & 3;
+	// The pixels before the place in the buffer runs out of the buffer, then the border.
+	u32 const limit = (mode == 1 ? JAG_LBUF / 2 : JAG_LBUF) << 4;
+	u32 x = convertLine(out, buffer, from, to, at, step, limit, vmode);
 	for (; x < to; x++) {
 		out[x] = border;
+	}
+	if (LIKELY(!jagHiRes)) {
+		return;
+	}
+	if (hiTouched[T.writing]) {
+		hiDouble(row, out);
+		return;
+	}
+	u32* hi = jagVideoHi + 2 * row * JAG_HI_WIDTH;
+	for (u32 s = 0; s < 2; s++, hi += JAG_HI_WIDTH) {
+		for (u32 h = 0; h < 2 * from && h < 2 * T.width; h++) {
+			hi[h] = border;
+		}
+		for (u32 h = 2 * to; h < 2 * T.width; h++) {
+			hi[h] = border;
+		}
+		for (u32 h = 2 * convertLineHi(hi, hiLbuf[T.writing][s], from, to, at, step, limit, vmode); h < 2 * to; h++) {
+			hi[h] = border;
+		}
 	}
 }
 
@@ -534,11 +828,17 @@ static void startLine(void) {
 	if (!T.lineActive) {
 		return;
 	}
+	hiTouched[T.writing] = false;
 	if (vmode & 0x80) {
 		u16* buffer = T.lbuf[T.writing];
 		u16 const bg = T.reg[T_BG];
 		for (unsigned i = 0; i < JAG_LBUF; i++) {
 			buffer[i] = bg;
+		}
+		if (UNLIKELY(jagHiRes)) {
+			for (unsigned i = 0; i < 2 * JAG_LBUF; i++) {
+				hiLbuf[T.writing][0][i] = hiLbuf[T.writing][1][i] = bg;
+			}
 		}
 	}
 	if (T.opOff) {
@@ -670,6 +970,7 @@ void tomWrite16(u32 a, u16 v, u16 mask, int who) {
 		if (index < JAG_LBUF) {
 			u16* entry = &T.lbuf[which][index];
 			*entry = (u16) ((*entry & ~mask) | (v & mask));
+			hiTouched[which] = true;
 		}
 		return;
 	}
