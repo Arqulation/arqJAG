@@ -93,6 +93,15 @@ static inline void cpuWrite(unsigned upper, unsigned lower, u32 a, u16 v) {
 		jag.cpu.clock += a < 0x800000 ? CPU_RAM_WAIT : cpuRomWait();
 	}
 	jagWrite16m(a, v, (u16) ((upper ? 0xff00 : 0) | (lower ? 0x00ff : 0)), WHO_M68K);
+	// Fast: a write to either RISC processor starts or lengthens a stretch of short turns, and when
+	// one isn't already running ends the 68000's turn here (jagRunFrame).
+	if (jag.mode == MODE_FAST && a >= 0xf02000 &&
+		(((a & ~0x8000u) >= 0xf02000 && (a & ~0x8000u) < 0xf04000) || (a >= 0xf1a000 && a < 0xf1e000))) {
+		if (jag.cpu.clock >= jag.fineUntil) {
+			jag.cpuYield = 1;
+		}
+		jag.fineUntil = jag.cpu.clock + FINE_STRETCH;
+	}
 }
 
 // The 68000's clock is half the system clock.
@@ -111,7 +120,8 @@ static inline void cpuWrite(unsigned upper, unsigned lower, u32 a, u16 v) {
 
 // Tom's one interrupt line is level 2, and its vector is 64 (the long at 100).
 void cpuRun(u64 until) {
-	while (jag.cpu.clock < until && jag.cpu.clock < jag.nextEvent) {
+	while (jag.cpu.clock < until && jag.cpu.clock < jag.nextEvent && !jag.cpuYield) {
+		jag.cpu.held = 0;
 		if (jag.cpu.irq && m68k.r.i < 2) {
 			m68kInterrupt(64, 2);
 			continue;

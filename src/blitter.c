@@ -12,7 +12,8 @@
 // phrase after the last one written and the shading and Z values stepped once a phrase. For the time
 // it would have taken the blitter reads as busy and the 68000, which is below it on the bus, is kept
 // off; the graphics processor is above it (the manual's order of bus priority) and goes on running,
-// and the blitter's interrupt comes when the time is up.
+// and the blitter's interrupt comes when the time is up. Under interrupt the 68000 is above a blit at
+// normal priority, and goes on until it writes INT2 (tomUpdateIrq).
 
 #include "jag.h"
 
@@ -27,7 +28,7 @@ enum {
 	SRCEN = 1 << 0, SRCENZ = 1 << 1, SRCENX = 1 << 2, DSTEN = 1 << 3, DSTENZ = 1 << 4, DSTWRZ = 1 << 5, CLIP_A1 = 1 << 6,
 	UPDA1F = 1 << 8, UPDA1 = 1 << 9, UPDA2 = 1 << 10, DSTA2 = 1 << 11, GOURD = 1 << 12, GOURZ = 1 << 13, TOPBEN = 1 << 14,
 	TOPNEN = 1 << 15, PATDSEL = 1 << 16, ADDDSEL = 1 << 17, CMPDST = 1 << 25, BCOMPEN = 1 << 26, DCOMPEN = 1 << 27,
-	BKGWREN = 1 << 28, SRCSHADE = 1 << 30,
+	BKGWREN = 1 << 28, BUSHI = 1 << 29, SRCSHADE = 1 << 30,
 };
 
 // An address generator: its window and how its pointer moves.
@@ -420,7 +421,19 @@ static void blit(int who) {
 	// Busy from where its starter's clock stands, or from the end of a blit not yet over.
 	u64 const start = jagTime(who);
 	B.busyUntil = (B.busyUntil > start ? B.busyUntil : start) + ticks;
-	jagStall((u32) ticks);
+	if (jag.cpu.raised && !(cmd & BUSHI)) {
+		jag.cpu.owed = B.busyUntil > jag.cpu.owed ? B.busyUntil : jag.cpu.owed;
+	} else {
+		if (!jag.cpu.held) {
+			jag.cpu.blitFrom = jag.cpu.clock;
+		}
+		jagStall((u32) ticks);
+		jag.cpu.held = 1;
+		// At its high priority a blit is above the 68000 under interrupt too.
+		if (cmd & BUSHI) {
+			jag.cpu.blitFrom = jag.cpu.clock;
+		}
+	}
 	jagSchedule(EV_BLIT, B.busyUntil);
 }
 

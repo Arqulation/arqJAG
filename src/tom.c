@@ -92,8 +92,26 @@ static inline u32 rgb16(u16 pix) {
 
 // ---- Interrupts
 
+// An interrupt applied to the 68000 (a source latched, or the line raised by enabling one waiting)
+// raises its bus priority over the blitter's and the graphics processor's normal ones until INT2 is
+// written (the manual, INT2). A blit holding it off is below it then: it goes on from here, and waits
+// for the rest of the blit when it writes INT2.
+static void cpuRaise(void) {
+	jag.cpu.raised = 1;
+	u64 const at = jag.now > jag.cpu.blitFrom ? jag.now : jag.cpu.blitFrom;
+	if (jag.cpu.held && jag.cpu.clock > at) {
+		jag.cpu.owed = jag.cpu.clock > jag.cpu.owed ? jag.cpu.clock : jag.cpu.owed;
+		jag.cpu.clock = at;
+		jag.cpu.held = 0;
+	}
+}
+
 void tomUpdateIrq(void) {
-	jag.cpu.irq = (T.intPending & T.intEnable & 0x1f) != 0;
+	u8 const irq = (T.intPending & T.intEnable & 0x1f) != 0;
+	if (irq && !jag.cpu.irq) {
+		cpuRaise();
+	}
+	jag.cpu.irq = irq;
 }
 
 // A source is latched only while it is enabled: a cartridge's interrupt handler goes round until INT1
@@ -102,7 +120,10 @@ void tomInterrupt(int which) {
 	if (!(T.intEnable >> which & 1)) {
 		return;
 	}
-	T.intPending |= (u16) (1u << which);
+	if (!(T.intPending >> which & 1)) {
+		T.intPending |= (u16) (1u << which);
+		cpuRaise();
+	}
 	tomUpdateIrq();
 }
 
@@ -692,6 +713,21 @@ void tomWrite16(u32 a, u16 v, u16 mask, int who) {
 			T.intPending &= (u16) ~(v >> 8 & 0x1f);
 		}
 		tomUpdateIrq();
+		break;
+	case T_INT2:
+		// The end of an interrupt routine: the bus priorities as they were, and a blit the 68000 went
+		// on past while above it now holds it off until the blit is over or the next interrupt. While
+		// an interrupt is still applied, the 68000 stays above.
+		if (jag.cpu.irq) {
+			break;
+		}
+		jag.cpu.raised = 0;
+		if (jag.cpu.owed > jag.cpu.clock) {
+			jag.cpu.blitFrom = jag.cpu.clock;
+			jag.cpu.clock = jag.cpu.owed;
+			jag.cpu.held = 1;
+		}
+		jag.cpu.owed = 0;
 		break;
 	default:
 		break;

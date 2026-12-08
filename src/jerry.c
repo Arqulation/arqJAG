@@ -177,12 +177,148 @@ void jerrySerialWrite(u32 a, u32 v, int who) {
 	}
 }
 
+// ---- The asynchronous serial port. A character takes 11 bit times (start bit, eight bits, parity
+// bit, stop bit), each 16 ticks of a clock that is the system clock divided by ASICLK + 1. Characters
+// sent go to the other console in jagLinkSent; the other console's wait in the queue until they have
+// arrived. Interrupts: the transmitter's while the holding register is empty, the receiver's while a
+// character or an error waits; Jerry takes the rising edge of either.
+
+#define U J.uart
+
+enum { ASI_ODD = 1, ASI_PAREN = 2, ASI_TINTEN = 0x10, ASI_RINTEN = 0x20, ASI_CLRERR = 0x40, ASI_TXBRK = 0x4000 };
+enum { ASI_RBF = 0x80, ASI_TBE = 0x100, ASI_PE = 0x200, ASI_FE = 0x400, ASI_OE = 0x800, ASI_ERROR = 0x8000 };
+
+bool jagLinked;
+void (*jagLinkTick)(void);
+struct JagLinkChar jagLinkSent[JAG_LINK_MAX];
+u32 jagLinkSentCount;
+
+static u64 charTime(void) {
+	return (u64) 11 * 16 * (U.clk + 1u);
+}
+
+// The parity bit sent with eight bits, or expected with them: with parity off, the ODD bit as it is.
+static u16 parityBit(u8 data, u16 ctrl) {
+	if (!(ctrl & ASI_PAREN)) {
+		return ctrl & ASI_ODD ? LINK_PARITY : 0;
+	}
+	u32 const odd = (u32) __builtin_popcount(data) & 1;
+	return (ctrl & ASI_ODD ? !odd : odd) ? LINK_PARITY : 0;
+}
+
+static void uartLine(void) {
+	u8 const line = (U.ctrl & ASI_TINTEN && !U.holding) || (U.ctrl & ASI_RINTEN && (U.full || U.errors));
+	if (line && !U.line) {
+		jerryInterrupt(JINT_ASYNC);
+	}
+	U.line = line;
+}
+
+static void uartSend(u8 data, u64 now) {
+	U.sending = (u16) (data | parityBit(data, U.ctrl));
+	U.busy = 1;
+	jagSchedule(EV_UART_TX, now + charTime());
+}
+
+static void uartOut(u16 bits, u64 when) {
+	if (jagLinked && jagLinkSentCount < JAG_LINK_MAX) {
+		jagLinkSent[jagLinkSentCount].at = when > U.sliceStart ? when - U.sliceStart : 0;
+		jagLinkSent[jagLinkSentCount].bits = bits;
+		jagLinkSentCount++;
+	}
+}
+
+void jerryUartSent(void) {
+	u64 const when = jag.event[EV_UART_TX];
+	jagSchedule(EV_UART_TX, JAG_NEVER);
+	uartOut(U.sending, when);
+	U.busy = 0;
+	if (U.holding) {
+		U.holding = 0;
+		uartSend(U.hold, when);
+	}
+	uartLine();
+}
+
+// The receiver is double buffered (the manual): while the last character is unread, the next can
+// still come in and wait in the shift register, and one that comes behind that is lost, an overrun.
+// The one waiting moves up a bit time after the last is read. When the next event is: that move, or
+// the next character's arrival.
+static void nextArrival(u64 soonest) {
+	u64 at = JAG_NEVER;
+	if (!U.full && U.waiting) {
+		at = soonest;
+	} else if (U.queueCount) {
+		at = jag.linkQueue[U.queueAt].at > soonest ? jag.linkQueue[U.queueAt].at : soonest;
+	}
+	jagSchedule(EV_UART_RX, at);
+}
+
+void jagLinkReceive(const struct JagLinkChar* chars, u32 count) {
+	for (u32 i = 0; i < count && U.queueCount < JAG_LINK_MAX; i++) {
+		struct JagLinkChar* const c = &jag.linkQueue[(U.queueAt + U.queueCount) % JAG_LINK_MAX];
+		u64 const soonest = U.lastAt + charTime();
+		c->at = jag.now + chars[i].at;
+		c->at = c->at > soonest ? c->at : soonest;
+		c->bits = chars[i].bits;
+		U.lastAt = c->at;
+		U.queueCount++;
+	}
+	nextArrival(jag.now);
+}
+
+// A character has come in (or moved up from the shift register); a break comes as a zero without its
+// stop bit.
+static void take(u16 bits) {
+	U.full = 1;
+	if (bits & LINK_BREAK) {
+		U.data = 0;
+		U.errors |= ASI_FE;
+	} else {
+		U.data = (u8) bits;
+		if (U.ctrl & ASI_PAREN && (bits & LINK_PARITY) != parityBit((u8) bits, U.ctrl)) {
+			U.errors |= ASI_PE;
+		}
+	}
+}
+
+void jerryUartArrived(void) {
+	if (!U.full && U.waiting) {
+		U.waiting = 0;
+		take(U.waitingBits);
+	} else if (U.queueCount) {
+		u16 const bits = jag.linkQueue[U.queueAt].bits;
+		U.queueAt = (u16) ((U.queueAt + 1) % JAG_LINK_MAX);
+		U.queueCount--;
+		if (!U.full) {
+			take(bits);
+		} else if (!U.waiting) {
+			U.waiting = 1;
+			U.waitingBits = bits;
+		} else {
+			U.errors |= ASI_OE;
+		}
+	}
+	nextArrival(jag.now);
+	uartLine();
+}
+
+void jerryUartSlice(void) {
+	U.sliceStart = jag.now;
+	jagLinkSentCount = 0;
+}
+
+static u16 uartStatus(void) {
+	return (u16) ((U.ctrl & (0x3f | ASI_TXBRK)) | (U.holding ? 0 : ASI_TBE) | (U.full ? ASI_RBF : 0) | U.errors |
+		(U.errors ? ASI_ERROR : 0));
+}
+
 // ---- The EEPROM: a 93C46 (or a bigger one of its family) on the first controller port's lines. Any
 // access at F15000 is its chip select, any at F14800 a clock pulse; its data in is the controller
 // register's bit 0 as written and its data out that bit as read. A command is a start bit, two bits
 // of what to do, and an address, the most significant bit first.
 
-enum { EE_IDLE, EE_START, EE_COMMAND, EE_READ, EE_WRITE, EE_WRITE_ALL };
+enum { EE_IDLE, EE_START, EE_COMMAND, EE_READ, EE_WRITE, EE_WRITE_ALL, EE_UNLOCKED };
 
 static inline u16 eeWord(const struct Eeprom* e, u32 n) {
 	n &= e->words - 1u;
@@ -198,6 +334,15 @@ static inline void eeStore(struct Eeprom* e, u32 n, u16 v) {
 
 static void eeSelect(void) {
 	struct Eeprom* e = &J.eeprom;
+	// A size not known from the program is settled by its first unlock: the clocks it gives after the
+	// part has the command are the address bits a 93C46 doesn't have.
+	if (e->state == EE_UNLOCKED && e->guessed) {
+		e->guessed = 0;
+		if (e->count == 2 || e->count == 4) {
+			e->addressBits = (u8) (6 + e->count);
+			e->words = (u16) (1u << e->addressBits);
+		}
+	}
 	e->state = EE_START;
 	e->out = 1;
 }
@@ -252,7 +397,11 @@ static void eeClock(void) {
 					e->dirty = 1;
 				}
 				break;
-			case 3: e->writable = 1; break;
+			case 3:
+				e->writable = 1;
+				e->state = EE_UNLOCKED;
+				e->count = 0;
+				break;
 			}
 			break;
 		}
@@ -285,6 +434,9 @@ static void eeClock(void) {
 		e->state = EE_IDLE;
 		e->out = 1;
 		break;
+	case EE_UNLOCKED:
+		e->count += e->count < 255;
+		break;
 	default:
 		break;
 	}
@@ -297,7 +449,7 @@ static void eeClock(void) {
 // come back as zeros: four in the controller register (bits 8 to 11 and 12 to 15) and two in the
 // button register (bits 0 and 1, and 2 and 3).
 
-static void padRows(u32 pad, u32 rows, u32* four, u32* two) {
+static void padRows(u32 held, u32 rows, u32* four, u32* two) {
 	static const u32 matrix[4][4] = {
 		{ PAD_UP, PAD_DOWN, PAD_LEFT, PAD_RIGHT },
 		{ PAD_STAR, PAD_7, PAD_4, PAD_1 },
@@ -305,7 +457,6 @@ static void padRows(u32 pad, u32 rows, u32* four, u32* two) {
 		{ PAD_HASH, PAD_9, PAD_6, PAD_3 },
 	};
 	static const u32 fire[4][2] = { { PAD_PAUSE, PAD_A }, { 0, PAD_B }, { 0, PAD_C }, { 0, PAD_OPTION } };
-	u32 const held = jagPads[pad];
 	*four = 0xf;
 	*two = 3;
 	for (u32 row = 0; row < 4; row++) {
@@ -325,12 +476,61 @@ static void padRows(u32 pad, u32 rows, u32* four, u32* two) {
 	}
 }
 
+// A port's four select lines, J3 to J0 on the first port (bit 3 to 0 of the value) and J4 to J7 on
+// the second, which are a code for one row of one socket (Atari's hardware release notes): a single
+// zero is the row of socket 0, a controller plugged straight in, and the other twelve codes are the
+// other sockets' rows. A controller answers its own socket's four codes, and a plain one any code
+// with a zero on a row's line. B0 (B2 on the second port) is C1, C2 and C3 on rows 1 to 3, which say
+// what a controller is: all three are 1 on a plain controller and on an empty socket.
+static void portRows(u32 port, u32 lines, u32* four, u32* two) {
+	static const u8 tap[16] = {  // socket << 2 | row, for each code
+		1 << 2 | 0, 1 << 2 | 1, 1 << 2 | 2, 1 << 2 | 3, 2 << 2 | 0, 2 << 2 | 1, 2 << 2 | 2, 0 << 2 | 3,
+		2 << 2 | 3, 3 << 2 | 0, 3 << 2 | 1, 0 << 2 | 2, 3 << 2 | 2, 0 << 2 | 1, 0 << 2 | 0, 3 << 2 | 3,
+	};
+	u32 const socket = tap[lines & 15] >> 2, row = tap[lines & 15] & 3;
+	switch (jagPort[port]) {
+	case JAG_PORT_TEAMTAP:
+		// Each socket's controller sees its own codes as socket 0's, one row at a time. The adaptor's
+		// fourth socket has C1 at 0, which is how a program finds the adaptor.
+		padRows(jagPads[port * 4 + socket], 15 & ~(1u << row), four, two);
+		if (socket == 3 && row == 1) {
+			*two &= ~1u;
+		}
+		return;
+	case JAG_PORT_ROTARY:
+		// The rotary controller answers socket 1's codes, its two phases on J10 and J11 (J14 and J15)
+		// of row 0 and C3 at 0; the controller plugged through it answers the rest.
+		if (socket == 1) {
+			*four = 0xf;
+			*two = 3;
+			if (row == 0) {
+				// Turned clockwise the phases go 00, 01, 11, 10 (J10 first): one quarter cycle a read,
+				// toward where the player has turned the wheel, so a program that reads it sees every step.
+				i32* const at = &J.rotaryAt[port];
+				i32 const to = J.rotaryTo[port];
+				*at += to > *at ? 1 : to < *at ? -1 : 0;
+				static const u8 phases[4] = { 0, 2, 3, 1 };  // J11 << 1 | J10
+				*four = 3 | phases[*at & 3] << 2;
+			} else if (row == 3) {
+				*two &= ~1u;
+			}
+			return;
+		}
+		break;
+	default:
+		break;
+	}
+	padRows(jagPads[port * 4], lines, four, two);
+}
+
 static u16 joyRead(bool buttons) {
 	u32 four[2], two[2];
+	// The select lines are driven only while bit 15 is set; otherwise they are pulled up.
+	u32 const lines = J.joyOut & 0x8000 ? J.joyOut & 0xff : 0xff;
 	// The second controller's rows are selected by bits 7 down to 4.
-	u32 const high = J.joyOut >> 4 & 15;
-	padRows(0, J.joyOut & 15, &four[0], &two[0]);
-	padRows(1, (high & 1) << 3 | (high & 2) << 1 | (high & 4) >> 1 | (high & 8) >> 3, &four[1], &two[1]);
+	u32 const high = lines >> 4 & 15;
+	portRows(0, lines & 15, &four[0], &two[0]);
+	portRows(1, (high & 1) << 3 | (high & 2) << 1 | (high & 4) >> 1 | (high & 8) >> 3, &four[1], &two[1]);
 	if (buttons) {
 		// Bit 4 is set on an NTSC console.
 		return (u16) (0xffe0 | (jag.pal ? 0 : 0x10) | two[1] << 2 | two[0]);
@@ -355,9 +555,16 @@ u16 jerryRead16(u32 a, int who) {
 	}
 	switch (off) {
 	case 0x0020: return J.intPending & 0x3f;
-	case 0x0030: return 0;
-	case 0x0032: return 0x0100 | (J.asiCtrl & 0x3f);  // nothing received, the transmitter free
-	case 0x0034: return J.asiClk;
+	case 0x0030: {
+		// Reading takes the character, and lets the next in.
+		u64 const now = jagTime(who);
+		U.full = 0;
+		nextArrival((now > jag.now ? now : jag.now) + 16u * (U.clk + 1u));
+		uartLine();
+		return U.data;
+	}
+	case 0x0032: return uartStatus();
+	case 0x0034: return U.clk;
 	case 0x0036:
 	case 0x0038:
 	case 0x003a:
@@ -423,8 +630,32 @@ void jerryWrite16(u32 a, u16 v, u16 mask, int who) {
 		}
 		lineUpdate();
 		break;
-	case 0x0032: J.asiCtrl = (u16) ((J.asiCtrl & ~mask) | (v & mask)); break;
-	case 0x0034: J.asiClk = (u16) ((J.asiClk & ~mask) | (v & mask)); break;
+	case 0x0030:
+		if (mask & 0x00ff) {
+			u64 const now = jagTime(who);
+			if (!U.busy) {
+				uartSend((u8) v, now > jag.now ? now : jag.now);
+			} else {
+				U.hold = (u8) v;
+				U.holding = 1;
+			}
+			uartLine();
+		}
+		break;
+	case 0x0032: {
+		u16 const was = U.ctrl;
+		U.ctrl = (u16) ((U.ctrl & ~mask) | (v & mask));
+		if (U.ctrl & ASI_CLRERR) {
+			U.errors = 0;
+		}
+		if (U.ctrl & ASI_TXBRK && !(was & ASI_TXBRK)) {
+			u64 const now = jagTime(who);
+			uartOut(LINK_BREAK, now > jag.now ? now : jag.now);
+		}
+		uartLine();
+		break;
+	}
+	case 0x0034: U.clk = (u16) ((U.clk & ~mask) | (v & mask)); break;
 	case 0x4000: {
 		u64 const now = jagTime(who);
 		jerryAudioRun(now > jag.now ? now : jag.now);

@@ -23,8 +23,9 @@ was made without one, and `docs/ROADMAP.md` what is left to do.
 
 Three modes, as in the other Arqulation emulators. **Exact** steps the 68000 and both RISC
 processors a clock tick at a time. **Balanced** lets each run 64 ticks before the others catch up.
-**Fast** runs the RISC processors' recompiled code, 512 ticks at a time. All three are
-deterministic, and a state saved in one loads in the others.
+**Fast** runs the RISC processors' recompiled code, 512 ticks at a time, and 64 at a time for a
+while after the 68000 writes to either of them, so that one reads what the 68000 left for it before
+the 68000 changes it. All three are deterministic, and a state saved in one loads in the others.
 
 ## Status
 
@@ -36,7 +37,7 @@ Retroid Pocket Nova; an AMD mini PC is the second x86-64 machine.
 | Check | Result |
 |---|---|
 | 93 cartridge images (the released library with its betas, prototypes and demos), 25 seconds each, started without the boot ROM | 83 show a picture at the end, the same 83 in Balanced and in Fast. Of the other 10: 3 show a screen of their own text and wait there for a button, and go on when one is pressed (into play, to a title and a race, to the next screen); 4 show pictures before and after it (the end falls on a fade); 2 take about 70 seconds to show their first; and 1 is a development image whose own start code calls routines the image holds only as FFFF bytes (the boot ROM turns it away with its red screen) |
-| The same 93 for 4,000 frames (about 67 seconds), in Balanced and in Fast, looking only at where each processor is at the end | Each in code of its own but for the development image's, and in Fast one cartridge's graphics processor: a minute in, it jumps into code of its own that it has not loaded yet, and stops. Balanced runs that cartridge on through its demo |
+| The same 93 for 4,000 frames (about 67 seconds), in Balanced and in Fast, looking only at where each processor is at the end | Each in code of its own but for the development image's |
 | The boot ROM | Runs to its end and starts a cartridge |
 | The CD unit with its own ROM, 28 disc images (cue and bin), 50 seconds each, through the libretro core | The ROM reads, checks and starts every one; all 28 show their own logos, videos or title screens |
 | The same 28 discs as CHD images (made with chdman 0.285), 50 seconds each, through the libretro core | The same pictures as from their cue sheets, all 28. Such a CHD doesn't say where the second session begins; the core takes the track whose header is the one the CD unit's ROM looks for |
@@ -45,6 +46,8 @@ Retroid Pocket Nova; an AMD mini PC is the second x86-64 machine.
 | The 64-bit ARM build, on a Raspberry Pi 5 and an RG353M handheld | `riscfuzz`: 2,000 rounds (3.4 million clock ticks) with no difference, and 6,000 more under qemu. Eight cartridges over 900 frames in all three modes, and 18 more over 600 frames in Balanced and Fast under qemu: every run the same picture and sound as the x86-64 build, on both machines. The libretro core with the CD unit's ROM, three discs over 3,000 frames: the same pictures as on x86-64, on both. `riscfuzz` on the handheld: 2,000 rounds with no difference |
 | The 64-bit ARM build on a Retroid Pocket Nova | All 93 cartridges over 1,500 frames in Balanced and Fast: every run the same picture and sound as x86-64. Three discs through the libretro core over 3,000 frames: the same pictures. `riscfuzz`: 2,000 rounds with no difference |
 | The cartridge's EEPROM (the save) | 56 of the 93 read it in their first 25 seconds and 39 write it (a blank one is a first start). Started again with what they wrote, each reads it back, and none changes it |
+| Larger EEPROMs, on the Nova | The nine aftermarket programs known to have a 93C66 or 93C86 get it in every file form, and an unknown one that clocks a longer address after unlocking gets it too. Those that save in their first 4,000 frames write and, started again, read back what they wrote |
+| Two consoles linked by `jagrun -L`, and by the libretro core's Link Cable between two cores | Two two-player link games: both connect and play on to the end of the run (two and a half minutes for one, 40 seconds for the other) at every delay tried, from a quarter frame to two frames in jagrun, in Fast and in Balanced, and at 8, 17 and 33 ms through the core. Through the core, one player's console stopped for six seconds mid-game, and both games went on |
 | Saving and loading a state every 60 frames | The same picture and sound as without, over 600 frames of 24 cartridges, in all three modes |
 | Exact against Balanced | Not the same frame for frame on cartridges: of four tried over 400 frames, one was. Exact has not been run over the whole library |
 
@@ -65,13 +68,16 @@ played:
 | RG353M (RK3566, Cortex-A55 at 1.8 GHz), otherwise idle | First 900 frames of the same eight | 56 to 90 | 59 to 92 | 89 to 188 |
 | RG353M | Frames 1,800 to 3,600 of the same eight | 45 to 83 | 46 to 82 | 80 to 158 |
 | RG353M, through the libretro core | First 3,000 frames of three discs | | | 104 to 146 |
-| Retroid Pocket Nova (SM8550), on its Cortex-X3 at 2.96 GHz | First 900 frames of the same eight | 407 to 689 | 422 to 693 | 765 to 1,359 |
-| Retroid Pocket Nova, Cortex-X3 | Frames 1,800 to 3,600 of the same eight | 311 to 643 | 327 to 636 | 596 to 1,084 |
+| Retroid Pocket Nova (SM8550), on its Cortex-X3 at 2.96 GHz | First 900 frames of the same eight | 407 to 689 | 422 to 693 | 705 to 1,299 |
+| Retroid Pocket Nova, Cortex-X3 | Frames 1,800 to 3,600 of the same eight | 311 to 643 | 327 to 636 | 566 to 1,059 |
 | Retroid Pocket Nova, on a Cortex-A715 at 2.8 GHz | First 900 frames of the same eight | 278 to 450 | 304 to 461 | 534 to 1,025 |
 | Retroid Pocket Nova, Cortex-A715 | Frames 1,800 to 3,600 of the same eight | 218 to 390 | 227 to 417 | 468 to 818 |
 | Retroid Pocket Nova, through the libretro core | First 3,000 frames of three discs, Cortex-X3 / A715 | | | 836 to 1,097 / 616 to 777 |
 
-On the RG353M Fast is above full speed for all eight cartridges, the slowest at 80 frames a second
+Fast's shorter turns after the 68000 writes to a RISC processor came after the rest of the table was
+measured. The Nova's Cortex-X3 Fast figures are from after it; the build before it, timed the same
+day, gave 726 to 1,333 and 586 to 1,071, so the change costs up to about 3% there, and the other Fast
+figures are likely that much lower now. On the RG353M Fast is above full speed for all eight cartridges, the slowest at 80 frames a second
 over its demo; Exact and Balanced are short of 60 on three of the eight there. On the Nova's A715
 cores every mode is above 200 frames a second for all eight. A frontend's picture and sound cost
 more on top of these figures.
@@ -92,7 +98,10 @@ The build makes:
   game.j64` writes every hundredth frame as an image and prints a hash of the picture and sound.
   `-t` saves and loads a state every 60 frames, `-l` lists the display's registers and the object
   list, `-r file` writes the RAM out at the end, `-e file` reads the cartridge's EEPROM from the file
-  (if there is one) and writes it back at the end.
+  (if there is one) and writes it back at the end, and `-E bits` gives the EEPROM's size (6, 8 or
+  10 address bits, or 0 to choose by the program) and prints what it was at the end. `-L in:out`
+  joins two jagruns by a link cable through two named pipes, one's out the other's in, and runs them
+  in step.
 - `build/riscfuzz`, the recompiler's check (`ctest` runs 2,000 rounds of it).
 - with `-DARQ_JAG_APP=ON`, the standalone app.
 
@@ -108,7 +117,10 @@ Jaguar CD discs (`.cue`, `.chd`). The system folder may hold:
 | `jagcd.rom` | The CD unit's ROM. Needed to start a disc |
 | `jagwave.rom` | The sound processor's wave table ROM (4 KB), if you have read one out. Without it the tables are made from their formulas |
 
-The cartridge's EEPROM is the save file. The controller:
+The cartridge's EEPROM is the save file: 128 bytes, or 512 bytes or 2 KB for the few aftermarket
+cartridges that have a larger part. The Save Chip option, left on Auto, knows those; for any other
+game that turns out to have a larger one, choose its size there to keep the save whole from one
+session to the next. The controller:
 
 | RetroPad | Jaguar |
 |---|---|
@@ -121,6 +133,24 @@ The cartridge's EEPROM is the save file. The controller:
 | L3, R3 | `*`, `#` |
 
 A keyboard's number keys press the first controller's keypad too, with `-` for `*` and `=` for `#`.
+With the Pro Controller option on, L, X and R press its X, Y and Z (the keypad's 9, 8 and 7), and
+L2 and R2 are its shoulder buttons as they are the keypad's 4 and 6 either way.
+
+Each port takes a controller, a Team Tap or a rotary controller (the Port 1 and Port 2 options), as
+Atari's hardware release notes describe them. A Team Tap takes four controllers: the first is the
+port's own player (1 or 2), and the other three are players 3 to 5 on the first port and 6 to 8 on
+the second. A rotary controller is turned with the mouse or the left stick, and the port's player
+uses the controller plugged through it.
+
+The Link Cable option joins two players' consoles through the frontend's netplay, as a JagLink cable
+joins two consoles' serial ports: each player runs their own console, and what one sends reaches
+the other a little later. Both players set Link Delay the same; the default, 8 ms, is half a
+console frame, and a longer one gives a slow connection room at the cost of the games' own
+patience. Each console waits for the other's part of every quarter frame, so the slower machine or
+connection sets the pace. If one player's console sends nothing for five seconds, the two stop
+keeping step until the next connection: each then takes what the other sends as it comes, and the
+game decides whether its link held. With it off, netplay
+shares one console between the players as usual.
 
 ## Sources
 

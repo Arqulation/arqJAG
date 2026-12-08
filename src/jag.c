@@ -6,6 +6,8 @@
 
 #include "jag.h"
 
+#include "crc32.h"
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -19,7 +21,9 @@ u32* jagVideo;
 u32 jagVideoWidth, jagVideoHeight, jagVideoPixel;
 i16 jagAudio[JAG_AUDIO_MAX * 2];
 u32 jagAudioCount;
-u32 jagPads[2];
+u8 jagPort[2];
+u32 jagPads[8];
+i32 jagRotaryTurn[2];
 
 // A program for RAM, kept to be put there again at each power on, and where a cartridge or it starts.
 static u8* program;
@@ -71,6 +75,8 @@ static void runEvents(void) {
 		case EV_I2S: jerryI2s(); break;
 		case EV_CD: cdEvent(); break;
 		case EV_BLIT: blitEvent(); break;
+		case EV_UART_TX: jerryUartSent(); break;
+		case EV_UART_RX: jerryUartArrived(); break;
 		}
 		// One that didn't say when it comes next doesn't come again.
 		if (jag.event[i] == when) {
@@ -170,18 +176,34 @@ void jagWrite32(u32 a, u32 v, int who) {
 }
 
 void jagRunFrame(void) {
-	u32 const quantum = jag.mode == MODE_EXACT ? 1 : jag.mode == MODE_BALANCED ? 64 : 512;
+	u32 const quantum = jag.mode == MODE_EXACT ? 1 : jag.mode == MODE_BALANCED ? FINE_QUANTUM : 512;
 	jag.frameDone = 0;
 	jagAudioCount = 0;
+	for (int port = 0; port < 2; port++) {
+		jag.jerry.rotaryTo[port] += jagPort[port] == JAG_PORT_ROTARY ? jagRotaryTurn[port] : 0;
+	}
 	while (!jag.frameDone) {
-		u64 until = jag.now + quantum;
+		u64 until = jag.now + (jag.now < jag.fineUntil ? FINE_QUANTUM : quantum);
 		if (until > jag.nextEvent) {
 			until = jag.nextEvent;
+		}
+		// Linked: up to the end of the link's slice.
+		u64 const slice = jag.jerry.uart.sliceStart + JAG_LINK_SLICE;
+		if (jagLinked && jagLinkTick && until > slice) {
+			until = slice > jag.now ? slice : jag.now;
 		}
 		cpuRun(until);
 		// Exact: the others follow the 68000 an instruction at a time.
 		if (jag.mode == MODE_EXACT && jag.cpu.clock > until) {
 			until = jag.cpu.clock;
+		}
+		// Fast: the 68000 has just written to the graphics or sound processor (cpuWrite); the others
+		// come up to that point, and a stretch of short turns follows.
+		if (jag.cpuYield) {
+			jag.cpuYield = 0;
+			if (jag.cpu.clock < until) {
+				until = jag.cpu.clock;
+			}
 		}
 		if (until > jag.nextEvent) {
 			until = jag.nextEvent;
@@ -194,6 +216,10 @@ void jagRunFrame(void) {
 		jag.now = until;
 		while (jag.nextEvent <= jag.now) {
 			runEvents();
+		}
+		if (jagLinked && jagLinkTick && jag.now >= slice) {
+			jagLinkTick();
+			jerryUartSlice();
 		}
 	}
 	jerryAudioFrame();
@@ -209,8 +235,47 @@ void jagInit(void) {
 	jerryInit();
 	memset(&jag, 0, sizeof(jag));
 	memset(jag.jerry.eeprom.data, 0xff, sizeof(jag.jerry.eeprom.data));
-	jag.jerry.eeprom.words = 64;
-	jag.jerry.eeprom.addressBits = 6;
+	jagSetEeprom(6);
+}
+
+u32 jagProgramCrc(void) {
+	if (jagRomSize > 0x2000) {
+		u32 const size = jagRomSize - 0x2000;
+		return arqCrc32(jagRom + 0x2000, size < 0x10000 ? size : 0x10000);
+	}
+	return program ? arqCrc32(program, programSize < 0x10000 ? programSize : 0x10000) : 0;
+}
+
+// Programs that use a larger EEPROM than the 93C46 Atari's cartridges have, by jagProgramCrc: each was
+// seen reading it with 8 or 10 address bits before it ever unlocks it, so its size has to be known from
+// the start (docs/OPEN-QUESTIONS.md, 22).
+static const struct {
+	u32 crc;
+	u8 bits;
+} largerEeproms[] = {
+	{ 0xf09cec28, 8 }, { 0x159f1989, 8 }, { 0xf7429d3e, 10 }, { 0x9d9d6c2e, 10 }, { 0xf613940d, 10 },
+	{ 0xdcfd18b7, 8 }, { 0x49743b89, 10 }, { 0xe62db517, 10 }, { 0x0e77307d, 10 },
+};
+
+void jagSetEeprom(int bits) {
+	struct Eeprom* const e = &jag.jerry.eeprom;
+	e->guessed = 0;
+	if (!bits) {
+		u32 const crc = jagProgramCrc();
+		bits = 6;
+		e->guessed = 1;
+		for (unsigned i = 0; i < sizeof(largerEeproms) / sizeof(largerEeproms[0]); i++) {
+			if (largerEeproms[i].crc == crc) {
+				bits = largerEeproms[i].bits;
+				e->guessed = 0;
+			}
+		}
+	}
+	if (bits != 8 && bits != 10) {
+		bits = 6;
+	}
+	e->addressBits = (u8) bits;
+	e->words = (u16) (1u << bits);
 }
 
 static void unload(void) {
@@ -411,7 +476,7 @@ void jagPower(bool pal, int mode) {
 
 // ---- States: a header, then the machine as it stands.
 
-static const char stateMagic[8] = { 'a', 'r', 'q', 'J', 'A', 'G', 0, 1 };
+static const char stateMagic[8] = { 'a', 'r', 'q', 'J', 'A', 'G', 0, 2 };
 
 size_t jagStateSize(void) {
 	return sizeof(stateMagic) + sizeof(u32) + sizeof(jag);
@@ -466,13 +531,14 @@ bool jagStateLoad(const void* from, size_t size) {
 	if (jag.tom.height > JAG_VIDEO_HEIGHT) {
 		jag.tom.height = JAG_VIDEO_HEIGHT;
 	}
+	jag.jerry.uart.queueAt %= JAG_LINK_MAX;
+	if (jag.jerry.uart.queueCount > JAG_LINK_MAX) {
+		jag.jerry.uart.queueCount = JAG_LINK_MAX;
+	}
 	if (jag.jerry.eeprom.addressBits != 8 && jag.jerry.eeprom.addressBits != 10) {
 		jag.jerry.eeprom.addressBits = 6;
 	}
 	jag.jerry.eeprom.words = (u16) (1u << jag.jerry.eeprom.addressBits);
-	if (jag.jerry.eeprom.words > 128 && jag.jerry.eeprom.addressBits == 8) {
-		jag.jerry.eeprom.words = 128;
-	}
 	gpuFlush();
 	dspFlush();
 	tomLoaded();

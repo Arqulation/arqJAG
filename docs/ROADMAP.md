@@ -10,11 +10,7 @@ work.
   others took: finding the instruction, the interrupt or the line of the display the program
   depends on. A few show their own fault screen, which is a program telling us what it saw.
   What is left of the 93: the cartridges that are slow to show anything, whose 68000 runs from ROM
-  at the speed open question 28 gives; and one that stops a minute in, in Fast only. Its 68000 has
-  the graphics processor copy a block of code into its RAM and then run it, through a mailbox in
-  that RAM that both the 68000's main code and its video interrupt write to; in Fast the order to
-  run comes without the copy having been made. Fast's 512-tick turns are the likely cause (it
-  happens with the recompiler off too). The three betas and demos that stay on a text screen are
+  at the speed open question 28 gives. The three betas and demos that stay on a text screen are
   waiting for a button, and the development image's start code calls routines the image doesn't
   hold.
 - **Play them.** A picture after 25 seconds of no input says a program starts, not that it can be
@@ -22,17 +18,18 @@ work.
   every mode", not listened to.
 - **The CD unit.** Its ROM reads a disc, checks it and starts it, and discs load and play their
   own video, from cue sheets and from CHD images alike. Left: the subcode, the unit's save memory,
-  data errors, seek times, a cartridge in the unit's slot, more than one disc, and reading the
-  session record that newer CHDs carry (in Arqulators' disc reader; until then the core finds the
-  second session from the header the unit's ROM looks for) (`docs/OPEN-QUESTIONS.md`, entries 33
-  to 39).
+  data errors, seek times, a cartridge in the unit's slot, more than one disc. Sessions come from a
+  cue sheet's REM SESSION lines, a CHD's session entries, or the header the unit's ROM looks for;
+  Arqulators' disc reader could give them to every core (`docs/OPEN-QUESTIONS.md`, entries 33 to
+  39).
 - **The boot ROM** runs to its end and starts a cartridge. Its check of the cartridge has only
   been run on images that pass it.
 - **Hardware tests.** The other open-source Jaguar emulator's tests include some 150 small test
   cartridges in source form (memory, timing, interrupts, blitter, both RISC processors, object
   processor, bus). Only the one that was already assembled was run here; the rest need a 68000
   assembler. They encode that emulator's expectations, so each failure is a question, not a verdict.
-- **Larger EEPROMs** and the few cartridges with extra hardware.
+- **Cartridges with more than a ROM.** The EEPROM comes in its three sizes (open question 22);
+  the other hardware some aftermarket cartridges carry is in the next item.
 - **Aftermarket cartridges.** The README has the count. Most of those that show nothing are 34
   ports that test for hardware on their cartridge, answering at F16014, and start over without
   it (open question 42); what that hardware does has to be found before it can be made. One demo
@@ -40,12 +37,20 @@ work.
   images without their first 8 KB, one starts somewhere other than 802000, which nothing in the
   file says, and one is of a size no cartridge is (40). The 14 programs left over have not been
   looked into.
-- **Two consoles linked**, the team tap and the other controllers (rotary, analogue): not started.
+- **Two consoles linked.** The serial port and the link cable are made, through `jagrun -L` and
+  the libretro core's Link Cable over netplay; the two two-player games here that use it play over
+  it. Left: a link over a real network, played by people; the CatBox and its network.
+- **Controllers.** The standard controller, the Pro Controller's buttons, the Team Tap and the
+  rotary controller are made. The Team Tap was played through on a cartridge here that uses it;
+  no program here was seen reading a rotary controller. The bank-switching controllers in
+  Atari's notes (analogue joystick, driving controller, 6D controller, head tracker) and the light
+  gun are not made: nothing in the sets uses them.
 
 ## Accuracy
 
-- **The bus.** One master at a time owns it and the 68000 is stopped for a blit's or the object
-  processor's time, but no part waits for another part's cycle, and DRAM page misses and refresh
+- **The bus.** One master at a time owns it and the 68000 is stopped for a blit's (unless an
+  interrupt has raised it, open question 53) or the object processor's time, but no part waits
+  for another part's cycle, and DRAM page misses and refresh
   are not counted. The 68000's cycles have the lengths open question 28 gives; ROM read by the
   RISC processors, the blitter or the object processor is charged as RAM.
 - **The pace of a program the RISC processors drive.** One figure from a console is known, second

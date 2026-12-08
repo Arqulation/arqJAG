@@ -27,7 +27,7 @@ enum { JAG_AUDIO_RATE = 48000, JAG_AUDIO_MAX = 2048 };
 enum { WHO_M68K, WHO_GPU, WHO_DSP, WHO_OP, WHO_BLIT };
 // What comes round by the clock: Tom's half lines and its timer, Jerry's two timers and its serial
 // words, and the CD drive's sectors.
-enum { EV_HALFLINE, EV_TOM_PIT, EV_JPIT1, EV_JPIT2, EV_I2S, EV_CD, EV_BLIT, EV_COUNT };
+enum { EV_HALFLINE, EV_TOM_PIT, EV_JPIT1, EV_JPIT2, EV_I2S, EV_CD, EV_BLIT, EV_UART_TX, EV_UART_RX, EV_COUNT };
 #define JAG_NEVER UINT64_MAX
 
 // A controller's buttons, as bits of jagPads.
@@ -86,19 +86,45 @@ struct Blitter {
 
 struct Eeprom {
 	u8 data[2048];            // its words, high byte first: 64 of them (a 93C46) unless more are asked for
-	u16 words;                // 64, 128 or 1024
+	u16 words;                // 64, 256 or 1024
 	u8 addressBits;           // 6, 8 or 10
-	u8 state, count;          // where in a command it is, and bits still to come
+	u8 guessed;               // the size is a guess, which the length of the program's first unlock settles
+	u8 state, count;          // where in a command it is, and bits still to come (or clocks after an unlock)
 	u32 shift;                // bits clocked in, or going out
 	u16 address;
 	u8 command, writable, in, out, dirty, selected;
+};
+
+// A character on the serial link: when it finished arriving (clock ticks from the start of a slice, or
+// the time itself in the receiver's queue), its eight bits, the parity bit as bit 8, and bit 9 for a
+// break.
+enum { LINK_PARITY = 0x100, LINK_BREAK = 0x200, JAG_LINK_MAX = 512 };
+struct JagLinkChar {
+	u64 at;
+	u16 bits;
+};
+
+// The asynchronous serial port (ASI): a character goes out from a holding register through a shift
+// register, and one comes in to a data register.
+struct Uart {
+	u16 ctrl, clk;            // ASICTRL as written, ASICLK
+	u16 errors;               // ASISTAT's PE, FE and OE
+	u8 data, full;            // the last character in, and whether it is still to be read
+	u8 waiting;               // a character behind it, come in but waiting in the shift register
+	u16 waitingBits;
+	u8 hold, holding;         // a character waiting to go out
+	u16 sending;              // the one going out, as it will arrive
+	u8 busy, line;            // whether one is going out; the interrupt it asks for
+	u64 sliceStart;           // when the link's slice began
+	u64 lastAt;               // when the last character from the other console arrives
+	u16 queueAt, queueCount;  // characters from the other console not yet arrived (jag.linkQueue)
 };
 
 struct Jerry {
 	u16 pit[4];               // JPIT1 to 4: timer 1's prescaler and divider, then timer 2's
 	u16 clk[3];
 	u16 intEnable, intPending;
-	u16 asiCtrl, asiClk;
+	struct Uart uart;
 	u16 joyOut;               // F14000 as written: the rows selected, sound on, outputs on
 	u32 sclk, smode;
 	u16 rxLeft, rxRight;      // what the serial port last took in (from the CD unit)
@@ -112,6 +138,9 @@ struct Jerry {
 	u32 audioPhase, audioTicks;
 	i64 audioSum[2];
 	struct Eeprom eeprom;
+	// A rotary controller's wheel on each port: where the program last saw its two phases, and where
+	// the player has turned it to, in quarter cycles of the phases.
+	i32 rotaryAt[2], rotaryTo[2];
 };
 
 // The Jaguar CD's controller, Butch, and the drive behind it.
@@ -135,16 +164,37 @@ struct Butch {
 	u8 tocAt, tocEnd, tocSession;  // a long table of contents being answered
 };
 
+// How long the 68000 and the RISC processors run apart. In Fast, after the 68000 writes to either
+// RISC processor, turns are Balanced's length for a stretch: a program may put the parameters of an
+// order on the 68000's stack, post where they are and go on, reusing that stack, before the processor
+// has read them (one cartridge's graphics processor then loads its code from the wrong place;
+// docs/OPEN-QUESTIONS.md, 49).
+enum { FINE_QUANTUM = 64, FINE_STRETCH = 4096 };
+
 struct Jaguar {
 	u64 now;                  // the time every part has reached
 	u64 event[EV_COUNT];      // when each next comes
 	u64 nextEvent;
 	u32 clockRate;
 	u8 pal, mode, frameDone, hleBoot;
+	// Fast: the 68000 has written to a RISC processor's registers or RAM, so its turn ends there; and
+	// turns are as short as Balanced's until fineUntil, so that processor answers before the 68000
+	// has run far past what it posted.
+	u8 cpuYield;
+	u64 fineUntil;
 	struct {
 		struct M68000 m68k;
 		u64 clock;
 		u8 irq;               // Tom is asking for its interrupt
+		// Under interrupt: from Tom asking until INT2 is written, the 68000 is above the blitter on the
+		// bus (unless a blit asks for its high priority), and owed is when the last blit it went on past
+		// ends; it waits for that at the write to INT2.
+		u8 raised;
+		u64 owed;
+		// Held: a blit at normal priority (or the wait at INT2) is holding it off and it has begun nothing
+		// since; blitFrom is where it was held from, and an interrupt lets it go on from there.
+		u64 blitFrom;
+		u8 held;
 	} cpu;
 	struct Risc gpu, dsp;
 	struct Tom tom;
@@ -154,6 +204,9 @@ struct Jaguar {
 	u32 gpuRam[0x1000 / 4];   // the RISC processors' RAM, as longs in the host's byte order
 	u32 dspRam[0x2000 / 4];
 	u8 ram[JAG_RAM_SIZE];     // as the 68000 sees it: big-endian
+	// The serial port's characters from the other console not yet arrived, in order. Last, out of
+	// the way: inside Jerry it put the parts used most further apart and slowed the machine down.
+	struct JagLinkChar linkQueue[JAG_LINK_MAX];
 };
 
 extern struct Jaguar jag;
@@ -171,7 +224,25 @@ extern u32 jagVideoWidth, jagVideoHeight, jagVideoPixel;
 // The field's sound: jagAudioCount stereo pairs at JAG_AUDIO_RATE.
 extern i16 jagAudio[JAG_AUDIO_MAX * 2];
 extern u32 jagAudioCount;
-extern u32 jagPads[2];
+// What is plugged into each controller port: a controller, a Team Tap with a controller in each of
+// its four sockets, or a rotary controller with a controller plugged through it.
+enum { JAG_PORT_PAD, JAG_PORT_TEAMTAP, JAG_PORT_ROTARY };
+extern u8 jagPort[2];
+// The controllers' buttons: jagPads[port * 4 + socket], socket 0 a controller plugged straight in.
+extern u32 jagPads[8];
+// How far each port's rotary controller is turned this frame, in quarter cycles, clockwise positive.
+extern i32 jagRotaryTurn[2];
+// The serial port's other end, another console (a JagLink cable). While jagLinked, a frame stops
+// every JAG_LINK_SLICE clock ticks (a quarter of a frame at 60 a second) to call jagLinkTick: then
+// jagLinkSent holds each character this console finished sending in the slice just run (at: ticks
+// from the slice's start), and the tick hands the other console's to jagLinkReceive, which arrive in
+// the next slice at the same times.
+enum { JAG_LINK_SLICE = JAG_CLOCK_NTSC / 240 };
+extern bool jagLinked;
+extern void (*jagLinkTick)(void);
+extern struct JagLinkChar jagLinkSent[JAG_LINK_MAX];
+extern u32 jagLinkSentCount;
+void jagLinkReceive(const struct JagLinkChar* chars, u32 count);
 
 // jag.c
 void jagInit(void);
@@ -179,6 +250,12 @@ void jagInit(void);
 // the data is copied. NULL: no cartridge (the CD unit's own).
 bool jagLoad(const u8* data, size_t size);
 void jagSetBios(const u8* bios);
+// The cartridge EEPROM's size, by its address bits: 6 (128 bytes, a 93C46), 8 (512, a 93C66) or 10 (2K,
+// a 93C86); 0 chooses by the program loaded. After jagLoad and before jagPower.
+void jagSetEeprom(int bits);
+// A CRC-32 of the first 10000 bytes of the program's code (the cartridge's from 2000), whatever form
+// its file came in.
+u32 jagProgramCrc(void);
 void jagSetWaveRom(const u8* rom, size_t size);
 void jagPower(bool pal, int mode);
 void jagRunFrame(void);
@@ -274,6 +351,9 @@ void blitWrite32(u32 a, u32 v, int who);
 // jerry.c
 void jerryInit(void);
 void jerryPower(void);
+void jerryUartSent(void);
+void jerryUartArrived(void);
+void jerryUartSlice(void);
 u16 jerryRead16(u32 a, int who);
 void jerryWrite16(u32 a, u16 v, u16 mask, int who);
 void jerryTimer(int which);

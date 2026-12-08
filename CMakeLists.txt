@@ -22,7 +22,7 @@ add_subdirectory(arqulators)
 add_library(arq_jag STATIC
 	src/blitter.c src/cd.c src/cpu.c src/dsp.c src/gpu.c src/jag.c src/jerry.c src/tom.c)
 target_include_directories(arq_jag PUBLIC src)
-target_link_libraries(arq_jag PUBLIC arqulators-emit arqulators-m68k m)
+target_link_libraries(arq_jag PUBLIC arqulators-common arqulators-emit arqulators-m68k m)
 target_compile_options(arq_jag PRIVATE -O3 -Wall -Wextra -fno-strict-aliasing)
 
 # jagrun runs a program without a frontend: frames to image files, sound to a file, a hash of both.

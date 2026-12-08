@@ -14,15 +14,80 @@
 //     -s n           write every nth frame as frame-NNNNN.ppm
 //     -o dir         where to write them (.)
 //     -a file        write the sound (16-bit stereo, 48000 Hz)
-//     -k frame:pad   hold these buttons (a mask of PAD_ bits, hex) from this frame on
+//     -k frame:pad[:slot[:last]]
+//                    hold these buttons (a mask of PAD_ bits, hex) from this frame on, to the last
+//                    frame if one is given, on jagPads[slot] (0); up to 16 of these
+//     -T mask        Team Taps: 1 in the first port, 2 in the second, 3 in both
+//     -R mask        rotary controllers, the same way
+//     -w from:last:turn[:port]
+//                    turn a rotary controller this many quarter cycles a frame (clockwise
+//                    positive) over these frames; up to 16 of these
 //     -t             a state saved and loaded back every 60 frames
+//     -e file        the cartridge's EEPROM, read before and written after
+//     -E bits        its address bits (6, 8 or 10; 0 chooses by the program), and print what it was
+//     -L in:out[:n]  a link cable to another jagrun, through two named pipes (this one's out is the
+//                    other's in); the two run in step, each slice's characters arriving n slices
+//                    later (2)
 
 #include "jag.h"
 
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
+
+static bool whole(int fd, void* data, size_t size, bool out) {
+	u8* p = data;
+	while (size) {
+		ssize_t const done = out ? write(fd, p, size) : read(fd, p, size);
+		if (done <= 0) {
+			return false;
+		}
+		p += done;
+		size -= (size_t) done;
+	}
+	return true;
+}
+
+static u32 linkDelay = 2, linkTicks;
+
+// A slice's characters out to the other jagrun (a count, then each one's time and bits), and, once
+// linkDelay slices have gone, the other's slice that many back in: its characters arrive in the next.
+static bool exchange(int in, int out) {
+	static u32 record[1 + 2 * JAG_LINK_MAX];
+	record[0] = jagLinkSentCount;
+	for (u32 i = 0; i < jagLinkSentCount; i++) {
+		record[1 + 2 * i] = (u32) jagLinkSent[i].at;
+		record[2 + 2 * i] = jagLinkSent[i].bits;
+	}
+	if (!whole(out, record, (1 + 2 * jagLinkSentCount) * sizeof(u32), true)) {
+		return false;
+	}
+	if (++linkTicks < linkDelay) {
+		return true;
+	}
+	if (!whole(in, record, sizeof(u32), false) || record[0] > JAG_LINK_MAX || !whole(in, record + 1, 2 * record[0] * sizeof(u32), false)) {
+		return false;
+	}
+	static struct JagLinkChar chars[JAG_LINK_MAX];
+	for (u32 i = 0; i < record[0]; i++) {
+		chars[i].at = record[1 + 2 * i];
+		chars[i].bits = (u16) record[2 + 2 * i];
+	}
+	jagLinkReceive(chars, record[0]);
+	return true;
+}
+
+static int linkIn = -1, linkOut = -1;
+
+static void linkTick(void) {
+	if (!exchange(linkIn, linkOut)) {
+		fprintf(stderr, "jagrun: the link broke\n");
+		exit(1);
+	}
+}
 
 static u8* readFile(const char* path, size_t* size) {
 	FILE* f = fopen(path, "rb");
@@ -123,10 +188,20 @@ static void showList(void) {
 }
 
 int main(int argc, char** argv) {
-	unsigned frames = 600, every = 0, padFrame = 0;
-	u32 pad = 0;
+	unsigned frames = 600, every = 0, holds = 0;
+	struct {
+		unsigned from, last, slot;
+		u32 pad;
+	} hold[16];
+	unsigned turns = 0;
+	struct {
+		unsigned from, last, port;
+		int turn;
+	} turn[16];
 	int mode = MODE_BALANCED;
-	bool pal = false, states = false, list = false;
+	bool pal = false, states = false, list = false, eeShow = false;
+	int eeBits = 0;
+	const char* link = NULL;
 	const char *bios = NULL, *dir = ".", *audio = NULL, *program = NULL, *ram = NULL, *eeprom = NULL;
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "-f") && i + 1 < argc) {
@@ -152,14 +227,48 @@ int main(int argc, char** argv) {
 			ram = argv[++i];
 		} else if (!strcmp(argv[i], "-e") && i + 1 < argc) {
 			eeprom = argv[++i];
+		} else if (!strcmp(argv[i], "-L") && i + 1 < argc) {
+			link = argv[++i];
+		} else if (!strcmp(argv[i], "-E") && i + 1 < argc) {
+			eeBits = atoi(argv[++i]);
+			eeShow = true;
 		} else if (!strcmp(argv[i], "-k") && i + 1 < argc) {
-			sscanf(argv[++i], "%u:%x", &padFrame, &pad);
+			if (holds < 16) {
+				hold[holds].slot = 0;
+				hold[holds].last = ~0u;
+				if (sscanf(argv[++i], "%u:%x:%u:%u", &hold[holds].from, &hold[holds].pad, &hold[holds].slot, &hold[holds].last) >= 2 &&
+					hold[holds].slot < 8) {
+					holds++;
+				}
+			}
+		} else if (!strcmp(argv[i], "-T") && i + 1 < argc) {
+			int const mask = atoi(argv[++i]);
+			for (int port = 0; port < 2; port++) {
+				if (mask >> port & 1) {
+					jagPort[port] = JAG_PORT_TEAMTAP;
+				}
+			}
+		} else if (!strcmp(argv[i], "-R") && i + 1 < argc) {
+			int const mask = atoi(argv[++i]);
+			for (int port = 0; port < 2; port++) {
+				if (mask >> port & 1) {
+					jagPort[port] = JAG_PORT_ROTARY;
+				}
+			}
+		} else if (!strcmp(argv[i], "-w") && i + 1 < argc) {
+			if (turns < 16) {
+				turn[turns].port = 0;
+				if (sscanf(argv[++i], "%u:%u:%d:%u", &turn[turns].from, &turn[turns].last, &turn[turns].turn, &turn[turns].port) >= 3 &&
+					turn[turns].port < 2) {
+					turns++;
+				}
+			}
 		} else {
 			program = argv[i];
 		}
 	}
 	if (!program) {
-		fprintf(stderr, "usage: jagrun [-f frames] [-m exact|balanced|fast] [-p] [-b bios] [-s n] [-o dir] [-a file] [-k frame:pad] [-t] [-l] [-r file] [-e file] program\n");
+		fprintf(stderr, "usage: jagrun [-f frames] [-m exact|balanced|fast] [-p] [-b bios] [-s n] [-o dir] [-a file] [-k frame:pad[:slot[:last]]] [-T mask] [-R mask] [-w from:last:turn[:port]] [-t] [-l] [-r file] [-e file] [-E bits] [-L in:out[:n]] program\n");
 		return 2;
 	}
 	size_t size, biosSize = 0;
@@ -181,6 +290,7 @@ int main(int argc, char** argv) {
 		fprintf(stderr, "jagrun: %s isn't something to run\n", program);
 		return 1;
 	}
+	jagSetEeprom(eeBits);
 	jagPower(pal, mode);
 	// The cartridge's EEPROM, as a frontend keeps it: its words high byte first.
 	size_t const saveSize = (size_t) jag.jerry.eeprom.words * 2;
@@ -192,13 +302,51 @@ int main(int argc, char** argv) {
 			fclose(f);
 		}
 	}
+	// The link's pipes, opened for both reading and writing so that neither side waits for the other
+	// to open its end.
+	if (link) {
+		char in[1024];
+		const char* colon = strchr(link, ':');
+		if (!colon || (size_t) (colon - link) >= sizeof(in)) {
+			fprintf(stderr, "jagrun: -L wants in:out\n");
+			return 2;
+		}
+		memcpy(in, link, (size_t) (colon - link));
+		in[colon - link] = 0;
+		linkIn = open(in, O_RDWR);
+		char out[1024];
+		snprintf(out, sizeof(out), "%s", colon + 1);
+		char* slices = strrchr(out, ':');
+		if (slices && slices[1] >= '1' && slices[1] <= '9') {
+			*slices = 0;
+			linkDelay = (u32) atoi(slices + 1);
+		}
+		linkOut = open(out, O_RDWR);
+		if (linkIn < 0 || linkOut < 0) {
+			fprintf(stderr, "jagrun: can't open the link's pipes\n");
+			return 1;
+		}
+		jagLinked = true;
+		jagLinkTick = linkTick;
+	}
 	FILE* sound = audio ? fopen(audio, "wb") : NULL;
 	void* state = states ? malloc(jagStateSize()) : NULL;
 	u64 hash = 0xcbf29ce484222325ull;
 	struct timespec begin, end;
 	clock_gettime(CLOCK_MONOTONIC, &begin);
 	for (unsigned n = 0; n < frames; n++) {
-		jagPads[0] = n >= padFrame ? pad : 0;
+		memset(jagPads, 0, sizeof(jagPads));
+		for (unsigned h = 0; h < holds; h++) {
+			if (n >= hold[h].from && n <= hold[h].last) {
+				jagPads[hold[h].slot] |= hold[h].pad;
+			}
+		}
+		jagRotaryTurn[0] = jagRotaryTurn[1] = 0;
+		for (unsigned t = 0; t < turns; t++) {
+			if (n >= turn[t].from && n <= turn[t].last) {
+				jagRotaryTurn[turn[t].port] += turn[t].turn;
+			}
+		}
 		jagRunFrame();
 		for (u32 y = 0; y < jagVideoHeight; y++) {
 			hash = hashBytes(hash, jagVideo + y * JAG_VIDEO_WIDTH, jagVideoWidth * sizeof(u32));
@@ -230,10 +378,14 @@ int main(int argc, char** argv) {
 	if (list) {
 		showList();
 	}
+	if (eeShow) {
+		printf("program crc %08x  eeprom %u address bits%s\n", jagProgramCrc(), jag.jerry.eeprom.addressBits,
+			jag.jerry.eeprom.guessed ? " (a guess)" : "");
+	}
 	if (eeprom) {
 		FILE* f = fopen(eeprom, "wb");
 		if (f) {
-			fwrite(jag.jerry.eeprom.data, 1, saveSize, f);
+			fwrite(jag.jerry.eeprom.data, 1, (size_t) jag.jerry.eeprom.words * 2, f);
 			fclose(f);
 		}
 	}

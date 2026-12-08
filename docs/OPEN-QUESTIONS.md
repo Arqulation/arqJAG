@@ -8,7 +8,8 @@ decision or for a test on a real console.**
 
 The sources read here: the Jaguar Technical Reference Manual (revision 8), notes made from Atari's
 later developer notes and from the chips' design netlists ("the netlist notes" below means those
-notes' reading of the netlists, not a reading made here), and what the console's own programs do
+notes' reading of the netlists, not a reading made here), Atari's Jaguar Console Hardware Release
+Notes (1995: the controller ports and what plugs into them), and what the console's own programs do
 when run: the boot ROM, the CD unit's ROM, retail cartridges and discs. A program that only works
 one way is taken as evidence of how the hardware behaves, and each entry that leans on one says so.
 No test was run on a real console.
@@ -52,8 +53,9 @@ No test was run on a real console.
    an open page of the RAM; page misses, the loop's own states and the bus being taken by the
    object processor are not counted. The blit's work is done whole when it is started, and nothing
    sees it half done; for its time the blitter reads as busy, the 68000 (below it on the bus) is
-   stopped, and the graphics processor (above it, by the manual's order of bus priority) goes on
-   running, with the blitter's interrupt at the end. A disc's program starts a blit from its
+   stopped unless an interrupt has raised it above the blitter (53), and the graphics processor
+   (above it, by the manual's order of bus priority) goes on running, with the blitter's interrupt
+   at the end. A disc's program starts a blit from its
    interrupt routine and has to be back in time for the CD unit's next interrupt; with the graphics
    processor held for the blit it lost data. The public wireframe demo's own time bar, which clears
    its screen with one long blit, stays off the picture at this rate and came onto it at three ticks.
@@ -134,10 +136,17 @@ No test was run on a real console.
     (8001, 0003, 0006, ... : the start bit, the opcode 10 and the address, each the value shifted
     on by one) and then reads F14800 and the joystick register in turn for the word. A read of
     F14800 clocks the EEPROM with the last bit written. (Data in was first taken from bit 0 of the
-    joystick register, which no cartridge's command ever reached: none was read.) Larger parts
-    (93C66, 93C86) are in the code but nothing chooses them. `src/jerry.c` (`eeClock`).
+    joystick register, which no cartridge's command ever reached: none was read.) Some aftermarket
+    cartridges send commands with 8 or 10 address bits, so have a 93C66 (256 words) or 93C86 (1024
+    words). Each reads its EEPROM before it ever unlocks it, so the size can't be learnt from its
+    commands in time: those programs are known by a CRC of their first 64 KB of code, and are given
+    the larger part from the start. One sends reads with 8 address bits for addresses above 127, so
+    256 words, not a 93C56's 128, are taken for 8 bits. Any other program starts with a 93C46 and is
+    given a larger one if its first unlock comes with 2 or 4 more clocks than a 93C46 takes; what it
+    read before then came from the smaller part. `src/jerry.c` (`eeClock`, `eeSelect`), `src/jag.c`
+    (`jagSetEeprom`).
 23. **The second controller's** row select is taken as bits 7 to 4 in the reverse order of the
-    first's.
+    first's, as Atari's hardware notes have it ("a mirror image of the codes for port 1").
 24. **Starting without the boot ROM.** The machine is left as the boot ROM, run here, leaves it
     when it starts a cartridge: supervisor mode with the stack at 4000, VMODE 06C1, MEMCON1 1861
     with the cartridge's width bits, MEMCON2 35CC, and the video registers it sets for NTSC or
@@ -262,8 +271,10 @@ so much of this is held to by that check; the rest is marked.
     32 bytes). Other tracks, the first session's among them on some discs, have the same with "!"
     in place of the space. On all 28 discs looked at, the first track with the ROM's text is the one
     the sheet starts the second session with. Arqulators' disc reader does not give sessions
-    itself, and a CHD made by chdman 0.285 does not record them, so a CHD always takes the header
-    route. MAME has since added a session record to CHDs, which the disc reader does not yet read.
+    itself. Newer versions of chdman put a "SESSION:n" entry (tag CHSE) among a CHD's track
+    entries, before a session's first track, and the core reads that (`chdSessions`); a CHD from
+    chdman 0.285, which writes none, takes the header route. A CHD with such an entry added by
+    hand before its third track gives the same pictures as its cue sheet.
 39. **Not done.** The subcode (its interrupts and data registers), data errors, the unit's own
     save memory (a serial EEPROM at BUTCH + 2C, which reads as nothing), a cartridge in the unit's
     slot, and seek and spin-up times.
@@ -294,11 +305,125 @@ so much of this is held to by that check; the rest is marked.
     long at 802000, write 12345 to F16014 (in Jerry's space) and read 802000 again: if it reads as
     before, they go back to their start and unpack again, so they never get past it; if it has
     changed, they write 543210 to F16014 and go on. So something on the cartridge, or on the flash
-    cartridge they were made for, changes what the cartridge reads after that write. Nothing found
-    says what that hardware is or what it shows, so it is not made, and these 34 stay in their loop.
+    cartridge they were made for, changes what the cartridge reads after that write. The manual
+    gives F16000-F16FFF to one of Jerry's six general purpose decodes, GPIO2, and names it
+    "Cartridge": a strobe out to the cartridge connector when that space is touched. It says
+    nothing about what a cartridge does with it. Nothing else found says what that hardware is or
+    what it shows, so it is not made, and these 34 stay in their loop.
 43. **A program that looks for a Skunkboard.** One demo writes the Skunkboard's commands to
     C00000 and reads that address back, taking FF in its high byte as the answer it wants. On a
     one-megabyte cartridge, C00000 is the cartridge's first word again (entry 29). The whole image
     has the boot ROM's check data there and the demo shows nothing; the image without its first
     2000 bytes has FFFF there and the demo runs. What a flash cartridge without a Skunkboard
     answers at C00000 is not known.
+44. **The CD unit's save cartridge.** Three discs in the set have text about it (that it is
+    missing, that it is full, a manager for it). Neither the CD unit's ROM, nor the developer CD
+    ROM, nor the code on those discs holds the commands that would write a flash memory, so the
+    routines that read and write it are taken to be in the cartridge's own ROM, with a flash memory
+    beside it. That ROM is not in the sets here, and neither the manual nor Atari's hardware notes
+    describe the cartridge, so it is not made: a disc that looks for it finds the slot empty, as on
+    a unit without one (entry 39).
+
+## The controller ports
+
+Atari's hardware release notes describe the ports, the standard controller's matrix, the 4-player
+adaptor (the Team Tap) and the controllers that never reached the shops; the manual has the
+registers. What the code does with them:
+
+45. **The select lines.** A port's four lines drive only while JOYSTICK bit 15 is set (the manual
+    and the notes); with it clear they are pulled up and select nothing (`joyRead`, `src/jerry.c`).
+    The code had taken the low byte whatever bit 15 was; over 1,500 frames of each of the 93
+    cartridges with a button held, nothing changed.
+46. **The Team Tap.** The notes' table of the 16 codes: a single zero is socket 0's row, as for a
+    controller plugged straight in, and the other twelve are sockets 1 to 3's rows, each socket's
+    controller seeing its own code as socket 0's. The adaptor shows itself by B0 (B2 on the second
+    port) reading 0 on socket 3's row 1, its C1 bit (`portRows`, `src/jerry.c`). What a program
+    does: a cartridge in the sets that takes a Team Tap writes 815A (socket 3, row 1, on both
+    ports) once and reads JOYBUTS; with an adaptor in the port its manual names, its main menu
+    changes, and a button pressed on sockets 0, 1 and 2 brings in players 2, 3 and 4, as the
+    manual lists them, while socket 3 brings in no one. The notes don't say what an empty socket
+    reads; the code reads it as a controller with nothing pressed.
+47. **The rotary controller.** The notes: it answers socket 1's codes (a controller plugged
+    through it answers socket 0's), with its C3 bit 0 and its two phases on J10 and J11 of row 0,
+    going 00, 01, 11, 10 when turned clockwise. The code moves the phases one quarter cycle each
+    time row 0 is read, toward where the player has turned the wheel, so that a program sees every
+    step however seldom it reads; how fast a real wheel can be turned against how often programs
+    read it is not known. No program in the sets was seen reading a rotary controller, so none of
+    this has been run against one. The other rows' data bits, which the notes leave blank, read as
+    1. The controller plugged through it is given every other code.
+48. **Not made:** the bank-switching controllers (the analogue joystick, the driving controller,
+    the 6D controller and the head tracker, whose banks the notes give), the keyboard and mouse
+    (the notes call its specification preliminary), and the light gun (the manual and the notes:
+    LP on port 1's pin 6 latches LPH and LPV). Nothing in the sets uses them.
+
+## Running in Fast
+
+49. **Fast's turns after the 68000 writes to a RISC processor.** Fast lets each part run 512 ticks
+    before the others catch up. One cartridge's 68000 builds a command block on its stack, puts the
+    block's address in a mailbox in the graphics processor's RAM, and goes on; the graphics
+    processor reads the block when its turn comes. With 512-tick turns the 68000 had returned and
+    used that stack again first, so the graphics processor read a changed block, loaded the wrong
+    code and stopped a minute in. So in Fast a write by the 68000 to either RISC processor's space
+    ends the 68000's turn there and then (when one of the stretches below isn't running already),
+    and turns are 64 ticks for the next 4,096 (`cpuWrite`, `src/cpu.c`; `jagRunFrame`, `src/jag.c`).
+    That cartridge now runs on through its demo; Balanced gives every cartridge the same pictures
+    and sound as before, and Fast the same pictures where it had them. It costs Fast up to about 6%
+    on some cartridges. The stretch's length is a choice: long enough for that cartridge, nothing
+    measured says what is enough for every program.
+
+## The serial port and the link cable
+
+The manual describes the asynchronous serial port's registers, its character format and its
+interrupts; nothing here describes the JagLink cable that joins two consoles' ports. What the code
+does (`src/jerry.c`, from `charTime` to `uartStatus`):
+
+50. **Timing and buffers.** A character takes 11 bit times (start bit, eight bits, parity bit, stop
+    bit; with parity off the ODD bit goes in the parity bit's place), each 16 ticks of the clock
+    ASICLK makes. TBE is the holding register being empty: a character written while none is going
+    out goes straight to the shift register, so TBE stays set. The receiver is "double buffered"
+    (the manual: a second character can be received before the first is read): a character that
+    comes in while the last is unread waits in the shift register and moves up a bit time after the
+    last is read, and one that comes behind that is lost, with OE set. The manual says only that an
+    overrun is a character received before the last was read; which of the two is lost is a choice.
+    Without the second place, one two-player game over the cable lost a character of a quick burst
+    and reported a network error; without any limit, another, whose consoles send a greeting over and
+    over until the other answers, got a backlog of stale greetings and did the same. Bit 6 of
+    ASICTRL clears the errors whenever it is written as 1. A break (TXBRK set) arrives as a zero
+    without its stop bit, so with a framing error.
+51. **Interrupts.** The manual lists the receiver's (a character, a parity, framing or overrun
+    error) and the transmitter's (the buffer empty) without saying whether they are levels or
+    edges. They are taken as one level, TINTEN and TBE or RINTEN and a character or error waiting,
+    whose rising edge Jerry latches as it does its other sources.
+52. **The cable.** While two consoles are linked, each runs in slices of a quarter of a 60th of a
+    second (`JAG_LINK_SLICE`), and between slices the characters each sent in its last slice go to
+    the other. A character arrives a number of slices after the point where it finished going out,
+    two (8 ms) unless set otherwise, and no sooner than one character time after the last; a cable
+    takes no time at all. Two two-player games played on at every delay tried, from one slice to
+    eight, in Fast and in Balanced. Over a frontend's netplay the Link Delay option sets the slices,
+    from 4 to 50 ms; after five seconds with nothing from the other console, the two stop keeping
+    step and each takes the other's characters as they come. The output and input polarity bits are kept but don't change what arrives,
+    since both consoles run the same program. SERIN (ASISTAT bit 13) reads 0 as before; what the pin
+    reads with no cable is not known.
+
+## The 68000 under interrupt
+
+53. **Its bus priority.** The manual's list of bus masters has "CPU under interrupt" above the
+    graphics processor's and the blitter's normal priorities, and INT2: when an interrupt is
+    applied to the 68000 their priorities drop so that it can answer promptly, until INT2 is
+    written, after which it runs nothing until the next interrupt or the end of the blit. Here a
+    source latching in INT1 (or the line rising when one waiting is enabled) raises the 68000, and
+    a write to INT2 lowers it unless an interrupt is still applied then. While raised, a blit at
+    normal priority doesn't stop it; one with BUSHI set (the blitter's higher priority, above the
+    68000 under interrupt) does. A blit that is holding it off when an interrupt comes lets it go on
+    from that moment, and the time the blit still had is what it waits at INT2, as is a blit it
+    went on past; an interrupt during that wait ends it. Which event the manual's "an interrupt is
+    applied" is (a source latching, the line, or the 68000 taking it), whether the blitter is
+    slowed by the 68000's own cycles while below it, and what the graphics processor loses are not
+    known; the graphics processor isn't held off by the 68000 here at all. Before this, one
+    two-player game lost characters over the link: its receiving 68000 read the first of four in
+    its interrupt routine, was then held 1.5 ms by a blit the graphics processor started, and the
+    second came in before the routine cleared Jerry's latch, so it went unanswered and the fourth
+    was lost. Each step short of the whole rule above (raising on the line's edge only, lowering
+    at INT2 whatever is applied) still lost a character at some delay; with all of it, every
+    character in two and a half minutes of linked play at delays of two to four slices is read
+    within a quarter of a millisecond.

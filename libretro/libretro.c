@@ -9,11 +9,13 @@
 #include "files.h"
 #include "libretro.h"
 #include "options.h"
+#include <libchdr/chd.h>
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <unistd.h>
 
 static retro_environment_t environ_cb;
 static retro_video_refresh_t video_cb;
@@ -32,6 +34,8 @@ static uint32_t lastWidth, lastHeight;
 static struct retro_core_option_v2_category optionCategories[] = {
 	{ "system", "System", "The machine: how it is emulated, its TV standard and its boot ROM." },
 	{ "input", "Input", "The controllers." },
+	{ "link", "Link", "Two consoles linked by a cable." },
+	{ "media", "Media and Saves", "The cartridge's save chip." },
 	{ NULL, NULL, NULL },
 };
 
@@ -49,13 +53,211 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"Start through the console's boot ROM, jagboot.rom in the system folder, with its logo. Off sets the "
 		"console up as the boot ROM leaves it and starts the game at once. Applies on Restart.",
 		NULL, "system", { { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "disabled" },
+	{ "arq_jag_port1", "Port 1", NULL,
+		"What is plugged into the first controller port. A Team Tap takes four controllers, the first this "
+		"player's and the others players 3 to 5. A rotary controller is turned with the mouse or the left stick, "
+		"and this player's controller is plugged through it.",
+		NULL, "input", { { "pad", "Controller" }, { "teamtap", "Team Tap" }, { "rotary", "Rotary Controller" }, { NULL, NULL } }, "pad" },
+	{ "arq_jag_port2", "Port 2", NULL,
+		"What is plugged into the second controller port. A Team Tap takes four controllers, the first this "
+		"player's and the others players 6 to 8. A rotary controller is turned with the mouse or the left stick, "
+		"and this player's controller is plugged through it.",
+		NULL, "input", { { "pad", "Controller" }, { "teamtap", "Team Tap" }, { "rotary", "Rotary Controller" }, { NULL, NULL } }, "pad" },
+	{ "arq_jag_pro", "Pro Controller", NULL,
+		"L, X and R press the Pro Controller's X, Y and Z buttons, which are the keypad's 9, 8 and 7, in place "
+		"of 1, 2 and 3. L2 and R2 are its shoulder buttons either way (4 and 6).",
+		NULL, "input", { { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "disabled" },
 	{ "arq_jag_keypad", "Number Keys on the Right Stick", NULL,
 		"The right stick presses the keypad: left 7, up 8, right 9, down 0. L is 1, X is 2, R is 3, L2 is 4, "
 		"R2 is 6, both together 5, L3 is * and R3 is #. A keyboard's number keys press the first controller's too.",
 		NULL, "input", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
+	{ "arq_jag_link", "Link Cable", NULL,
+		"Joins this console's serial port to another player's through the frontend's netplay, as a JagLink "
+		"cable joins two consoles, for the games played that way; each player runs their own console. Off "
+		"keeps netplay as one console shared by the players. Applies when a game is loaded.",
+		NULL, "link", { { "disabled", "Off" }, { "jaglink", "JagLink" }, { NULL, NULL } }, "disabled" },
+	{ "arq_jag_link_delay", "Link Delay", NULL,
+		"How long a character takes from one console to the other; a cable takes none. The two consoles run in "
+		"step, so a connection slower than this slows both down. More keeps full speed over a slower "
+		"connection, but a game may give up on the link. Applies when a game is loaded.",
+		NULL, "link", { { "1", "4 ms" }, { "2", "8 ms" }, { "4", "17 ms" }, { "8", "33 ms" }, { "12", "50 ms" }, { NULL, NULL } }, "2" },
+	{ "arq_jag_eeprom", "Save Chip", NULL,
+		"The size of the cartridge's EEPROM, where its saves are kept. Atari's cartridges have 128 bytes and a "
+		"few later ones more. Auto knows those, and makes the chip bigger for any other game that asks for more "
+		"the first time it saves; choose the size here to keep that game's saves from one session to the next. "
+		"Applies when a game is loaded.",
+		NULL, "media", { { "auto", "Auto" }, { "128", "128 bytes" }, { "512", "512 bytes" }, { "2048", "2 KB" }, { NULL, NULL } }, "auto" },
 	{ NULL, NULL, NULL, NULL, NULL, NULL, { { NULL, NULL } }, NULL },
 };
 static struct retro_core_options_v2 options = { optionCategories, optionDefinitions };
+
+// ---- The link cable, over the frontend's netplay. At the end of each of the core's link slices (a
+// quarter of a frame) a console sends the characters it sent in that slice as one packet: the slice's
+// number (four bytes), then each character's time in the slice (four) and bits (two), little-endian;
+// it sends one every slice, empty or not. The two consoles run in step: before its slice n a console
+// waits for the other's slice n - linkDelay, whose characters arrive in slice n at the times they were
+// sent. A network slower than the delay allows slows both consoles down instead of making characters
+// late. If the other console sends nothing for five seconds, or gets further ahead than this one can
+// hold, the two are out of step: until the next connection this one waits for nothing and takes the
+// other's characters as they come, at the end of its next slice.
+
+// A wait for the other console polls every 200 microseconds, for five seconds at most.
+enum { LINK_SLICES = 64, LINK_WAIT_POLLS = 25000 };
+
+static retro_netpacket_send_t linkSend;
+static retro_netpacket_poll_receive_t linkPoll;
+static bool linkPeer;          // the other console is there
+static bool linkLoose;         // out of step: linkFrom holds the other's slices as they came
+static u32 linkSlice;          // this console's slices since it was
+static u32 linkDelay = 2;
+static u32 linkTaken;          // in step: the other console's slices handed to this one
+static u32 linkIn, linkOut;    // out of step: slices come and handed over
+static struct {
+	bool here;
+	u32 slice, count;
+	struct JagLinkChar chars[JAG_LINK_MAX];
+} linkFrom[LINK_SLICES];
+
+static void linkReset(bool peer) {
+	linkPeer = peer;
+	linkLoose = false;
+	linkSlice = 0;
+	linkTaken = 0;
+	linkIn = linkOut = 0;
+	for (u32 i = 0; i < LINK_SLICES; i++) {
+		linkFrom[i].here = false;
+	}
+}
+
+// Out of step from here on: what was held for the next slices is dropped.
+static void linkLoosen(void) {
+	linkLoose = true;
+	linkIn = linkOut = 0;
+}
+
+static void RETRO_CALLCONV linkStart(uint16_t id, retro_netpacket_send_t send, retro_netpacket_poll_receive_t poll) {
+	linkSend = send;
+	linkPoll = poll;
+	// A client has the host there from the start; the host waits for a client.
+	linkReset(id != 0);
+	jagLinked = true;
+}
+
+static void RETRO_CALLCONV linkReceive(const void* data, size_t size, uint16_t id) {
+	(void) id;
+	const u8* p = data;
+	if (size < 4) {
+		return;
+	}
+	u32 const slice = (u32) p[0] | (u32) p[1] << 8 | (u32) p[2] << 16 | (u32) p[3] << 24;
+	linkPeer = true;
+	if (!linkLoose && slice >= linkTaken + LINK_SLICES) {
+		linkLoosen();
+	}
+	u32 at;
+	if (linkLoose) {
+		// The oldest goes if the other console is that far ahead.
+		if (linkIn - linkOut == LINK_SLICES) {
+			linkOut++;
+		}
+		at = linkIn++ % LINK_SLICES;
+	} else if (slice < linkTaken) {
+		return;
+	} else {
+		at = slice % LINK_SLICES;
+	}
+	struct JagLinkChar* const chars = linkFrom[at].chars;
+	u32 count = 0;
+	for (size_t at = 4; at + 6 <= size && count < JAG_LINK_MAX; at += 6, count++) {
+		chars[count].at = (u32) p[at] | (u32) p[at + 1] << 8 | (u32) p[at + 2] << 16 | (u32) p[at + 3] << 24;
+		chars[count].bits = (u16) (p[at + 4] | p[at + 5] << 8);
+	}
+	linkFrom[at].slice = slice;
+	linkFrom[at].count = count;
+	linkFrom[at].here = true;
+}
+
+static void RETRO_CALLCONV linkStop(void) {
+	linkSend = NULL;
+	linkPoll = NULL;
+	jagLinked = false;
+	linkReset(false);
+}
+
+// A cable has two ends: the host takes one other console, and starts counting slices with it.
+static bool RETRO_CALLCONV linkConnected(uint16_t id) {
+	(void) id;
+	if (linkPeer) {
+		return false;
+	}
+	linkReset(true);
+	return true;
+}
+
+static void RETRO_CALLCONV linkDisconnected(uint16_t id) {
+	(void) id;
+	linkReset(false);
+}
+
+static const struct retro_netpacket_callback linkCallbacks = {
+	linkStart, linkReceive, linkStop, NULL, linkConnected, linkDisconnected, "arqJAG JagLink 2",
+};
+
+static bool linkHas(u32 slice) {
+	return linkFrom[slice % LINK_SLICES].here && linkFrom[slice % LINK_SLICES].slice == slice;
+}
+
+// The end of a slice (jagLinkTick): this one's characters out, then the other's for the next in.
+static void linkTick(void) {
+	if (!linkSend || !linkPeer) {
+		return;
+	}
+	static u8 packet[4 + JAG_LINK_MAX * 6];
+	packet[0] = (u8) linkSlice;
+	packet[1] = (u8) (linkSlice >> 8);
+	packet[2] = (u8) (linkSlice >> 16);
+	packet[3] = (u8) (linkSlice >> 24);
+	for (u32 i = 0; i < jagLinkSentCount; i++) {
+		u32 const at = (u32) jagLinkSent[i].at;
+		u16 const bits = jagLinkSent[i].bits;
+		u8* const p = packet + 4 + 6 * i;
+		p[0] = (u8) at;
+		p[1] = (u8) (at >> 8);
+		p[2] = (u8) (at >> 16);
+		p[3] = (u8) (at >> 24);
+		p[4] = (u8) bits;
+		p[5] = (u8) (bits >> 8);
+	}
+	linkSend(RETRO_NETPACKET_RELIABLE | RETRO_NETPACKET_FLUSH_HINT, packet, 4 + 6 * jagLinkSentCount, RETRO_NETPACKET_BROADCAST);
+	linkSlice++;
+	if (!linkLoose && linkSlice >= linkDelay) {
+		u32 const need = linkSlice - linkDelay;
+		for (u32 waited = 0; !linkHas(need) && linkPoll && linkPeer && !linkLoose; waited++) {
+			if (waited == LINK_WAIT_POLLS) {
+				linkLoosen();
+				break;
+			}
+			linkPoll();
+			if (!linkHas(need)) {
+				usleep(200);
+			}
+		}
+		while (!linkLoose && linkTaken <= need && linkHas(linkTaken)) {
+			jagLinkReceive(linkFrom[linkTaken % LINK_SLICES].chars, linkFrom[linkTaken % LINK_SLICES].count);
+			linkFrom[linkTaken % LINK_SLICES].here = false;
+			linkTaken++;
+		}
+	}
+	if (linkLoose) {
+		if (linkPoll) {
+			linkPoll();
+		}
+		while (linkOut != linkIn) {
+			jagLinkReceive(linkFrom[linkOut % LINK_SLICES].chars, linkFrom[linkOut % LINK_SLICES].count);
+			linkOut++;
+		}
+	}
+}
 
 void retro_set_environment(retro_environment_t cb) {
 	environ_cb = cb;
@@ -220,6 +422,40 @@ static bool cueSessions(const char* path, u8* session) {
 	return found;
 }
 
+// Which session each track is in, from a CHD's own record: newer versions of MAME's chdman put a
+// "SESSION:n" entry (tag CHSE) among the tracks' entries, before the first track of a session. False
+// when it isn't a CHD or has no such entry before a track.
+static bool chdSessions(const char* path, u8* session) {
+	if (!arqHasExtension(path, "chd")) {
+		return false;
+	}
+	chd_file* chd = NULL;
+	if (chd_open(path, CHD_OPEN_READ, NULL, &chd) != CHDERR_NONE) {
+		return false;
+	}
+	bool marked = false, found = false;
+	unsigned now = 0;
+	for (uint32_t i = 0; i < 1000; i++) {
+		char text[256];
+		uint32_t length = 0, tag = 0;
+		uint8_t flags = 0;
+		if (chd_get_metadata(chd, CHDMETATAG_WILDCARD, i, text, sizeof(text) - 1, &length, &tag, &flags) != CHDERR_NONE) {
+			break;
+		}
+		text[length < sizeof(text) ? length : sizeof(text) - 1] = 0;
+		unsigned n;
+		if (tag == CHD_MAKE_TAG('C', 'H', 'S', 'E') && sscanf(text, "SESSION:%u", &n) == 1 && n >= 1 && n <= 99) {
+			now = n - 1;
+			marked = true;
+		} else if ((tag == CDROM_TRACK_METADATA2_TAG || tag == CDROM_TRACK_METADATA_TAG) && sscanf(text, "TRACK:%u", &n) == 1 && n < 100) {
+			session[n] = (u8) now;
+			found |= marked;
+		}
+	}
+	chd_close(chd);
+	return found;
+}
+
 // Whether a track begins with the header of the track the CD unit starts from, the second session's
 // first: "ATRI" sixteen times and then the text the unit's ROM looks for, "ATARI APPROVED DATA
 // HEADER ATRI " (each pair of bytes swapped, as the disc holds its data), within a sector or two of
@@ -257,7 +493,7 @@ static void readToc(const char* path) {
 	memset(&jagCdToc, 0, sizeof(jagCdToc));
 	gaps = 0;
 	u8 sessionOf[101] = { 0 };
-	bool const known = cueSessions(path, sessionOf);
+	bool const known = cueSessions(path, sessionOf) || chdSessions(path, sessionOf);
 	if (!known) {
 		// Nothing says where the second session begins: at the first track with the header.
 		for (int n = toc.first_track + 1; n <= toc.last_track && n < 100; n++) {
@@ -316,7 +552,9 @@ static void describeInput(void) {
 	D(port, R, "3"), D(port, L2, "4"), D(port, R2, "6"), D(port, L3, "*"), D(port, R3, "#"), \
 	{ port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X, "7 / 9" }, \
 	{ port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y, "8 / 0" }
-	static const struct retro_input_descriptor pads[] = { PAD(0), PAD(1), { 0, 0, 0, 0, NULL } };
+	static const struct retro_input_descriptor pads[] = {
+		PAD(0), PAD(1), PAD(2), PAD(3), PAD(4), PAD(5), PAD(6), PAD(7), { 0, 0, 0, 0, NULL },
+	};
 	environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) pads);
 #undef D
 #undef PAD
@@ -405,6 +643,17 @@ bool retro_load_game(const struct retro_game_info* game) {
 		jagSetWaveRom(wave, waveSize);
 		free(wave);
 	}
+	// The cartridge's EEPROM, blank (the frontend loads the game's save into it after this), and its size.
+	const char* eeprom = optionValue(environ_cb, "arq_jag_eeprom");
+	memset(jag.jerry.eeprom.data, 0xff, sizeof(jag.jerry.eeprom.data));
+	jag.jerry.eeprom.dirty = 0;
+	jagSetEeprom(!eeprom ? 0 : !strcmp(eeprom, "2048") ? 10 : !strcmp(eeprom, "512") ? 8 : !strcmp(eeprom, "128") ? 6 : 0);
+	const char* delay = optionValue(environ_cb, "arq_jag_link_delay");
+	linkDelay = delay && atoi(delay) >= 1 && atoi(delay) <= 12 ? (u32) atoi(delay) : 2;
+	if (optionIs(environ_cb, "arq_jag_link", "jaglink")) {
+		environ_cb(RETRO_ENVIRONMENT_SET_NETPACKET_INTERFACE, (void*) &linkCallbacks);
+		jagLinkTick = linkTick;
+	}
 	jagPower(pal, mode());
 	loaded = true;
 	describeInput();
@@ -444,7 +693,7 @@ unsigned retro_get_region(void) {
 
 // ---- Running
 
-static u32 readPad(unsigned port, bool keypad) {
+static u32 readPad(unsigned port, bool keypad, bool pro) {
 	static const struct { unsigned id; u32 bit; } buttons[] = {
 		{ RETRO_DEVICE_ID_JOYPAD_UP, PAD_UP }, { RETRO_DEVICE_ID_JOYPAD_DOWN, PAD_DOWN }, { RETRO_DEVICE_ID_JOYPAD_LEFT, PAD_LEFT },
 		{ RETRO_DEVICE_ID_JOYPAD_RIGHT, PAD_RIGHT }, { RETRO_DEVICE_ID_JOYPAD_A, PAD_A }, { RETRO_DEVICE_ID_JOYPAD_B, PAD_B },
@@ -461,6 +710,12 @@ static u32 readPad(unsigned port, bool keypad) {
 	bool const l2 = input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2);
 	bool const r2 = input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2);
 	pad |= l2 && r2 ? PAD_5 : l2 ? PAD_4 : r2 ? PAD_6 : 0;
+	if (pro) {
+		// The Pro Controller's X, Y and Z are the keypad's 9, 8 and 7.
+		u32 const was = pad;
+		pad &= ~(u32) (PAD_1 | PAD_2 | PAD_3);
+		pad |= (was & PAD_1 ? PAD_9 : 0) | (was & PAD_2 ? PAD_8 : 0) | (was & PAD_3 ? PAD_7 : 0);
+	}
 	if (keypad) {
 		int const x = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X);
 		int const y = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y);
@@ -482,6 +737,18 @@ static u32 readPad(unsigned port, bool keypad) {
 	return pad;
 }
 
+// How far the player has turned a rotary controller this frame, in quarter cycles of its phases: the
+// mouse, two pixels a quarter cycle, and the left stick, up to four a frame.
+static i32 rotaryTurn(unsigned port) {
+	static i32 left[2];  // what is left of the mouse's movement
+	left[port] += input_state_cb(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_X);
+	i32 turn = left[port] / 2;
+	left[port] -= turn * 2;
+	int const x = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
+	turn += x / 8192;
+	return turn;
+}
+
 void retro_run(void) {
 	bool updated = false;
 	if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated) {
@@ -496,8 +763,23 @@ void retro_run(void) {
 	}
 	input_poll_cb();
 	bool const keypad = !optionIs(environ_cb, "arq_jag_keypad", "disabled");
-	jagPads[0] = readPad(0, keypad);
-	jagPads[1] = readPad(1, keypad);
+	bool const pro = optionIs(environ_cb, "arq_jag_pro", "enabled");
+	static const char* const portKeys[2] = { "arq_jag_port1", "arq_jag_port2" };
+	for (int port = 0; port < 2; port++) {
+		jagPort[port] = optionIs(environ_cb, portKeys[port], "teamtap")  ? JAG_PORT_TEAMTAP
+			: optionIs(environ_cb, portKeys[port], "rotary") ? JAG_PORT_ROTARY
+			: JAG_PORT_PAD;
+	}
+	// Players 1 and 2 are the controllers plugged into the ports (or a Team Tap's first socket), players 3
+	// to 5 the first port's Team Tap's other sockets and 6 to 8 the second's.
+	static const u8 slotOf[8] = { 0, 4, 1, 2, 3, 5, 6, 7 };
+	for (unsigned player = 0; player < 8; player++) {
+		u32 const slot = slotOf[player];
+		jagPads[slot] = slot % 4 == 0 || jagPort[slot / 4] == JAG_PORT_TEAMTAP ? readPad(player, keypad, pro) : 0;
+	}
+	for (unsigned port = 0; port < 2; port++) {
+		jagRotaryTurn[port] = jagPort[port] == JAG_PORT_ROTARY ? rotaryTurn(port) : 0;
+	}
 	jagRunFrame();
 	if (jagVideoWidth != lastWidth || jagVideoHeight != lastHeight) {
 		struct retro_game_geometry g;
