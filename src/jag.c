@@ -23,6 +23,7 @@ u32* jagVideoHi;
 bool jagHiRes;
 struct HiRec* hiRec;
 static struct HiRec* hiRecStore;
+u8 hiPages[JAG_RAM_SIZE >> HI_PAGE_BITS];
 i16 jagAudio[JAG_AUDIO_MAX * 2];
 u32 jagAudioCount;
 u8 jagPort[2];
@@ -231,6 +232,15 @@ void jagRunFrame(void) {
 
 // ---- The 2x picture
 
+// The record begun again: no pixel has one.
+void hiClear(void) {
+	if (hiRecStore) {
+		memset(hiRecStore, 0, JAG_RAM_SIZE * sizeof(struct HiRec));
+	}
+	memset(hiPages, 0, sizeof(hiPages));
+	blitHiForget();
+}
+
 // Its memory is taken the first time it is turned on and kept. Turned on again, it starts from no
 // record: blits made while it was off didn't keep the record up to date.
 void jagSetHiRes(bool on) {
@@ -246,8 +256,7 @@ void jagSetHiRes(bool on) {
 		}
 	}
 	if (on && !jagHiRes) {
-		memset(hiRecStore, 0, JAG_RAM_SIZE * sizeof(struct HiRec));
-		blitHiForget();
+		hiClear();
 	}
 	jagHiRes = on;
 	hiRec = on ? hiRecStore : NULL;
@@ -364,8 +373,7 @@ static bool loadCartridgeProgram(const u8* code, size_t have, u32 size, u32 load
 bool jagLoad(const u8* data, size_t size) {
 	unload();
 	if (hiRec) {
-		memset(hiRec, 0, JAG_RAM_SIZE * sizeof(struct HiRec));
-		blitHiForget();
+		hiClear();
 	}
 	if (!data || !size) {
 		runAddress = 0;

@@ -235,6 +235,7 @@ struct HiTex {
 	u32 base, flags, pat;
 	bool bcomp, dcomp, shaded;
 	i8 shade;
+	u32 width, bpp, phrase;  // the window's width, its pixels' bits and how far apart its phrases are, from flags
 };
 enum { HI_TEXES = 16384 };
 static struct HiTex hiTexes[HI_TEXES];
@@ -257,7 +258,12 @@ static u32 hiTexOf(const struct HiTex* t) {
 				if (hiTexCount >= HI_TEXES * 3 / 4) {
 					break;
 				}
+				struct Gen g;
+				genSetup(&g, t->base, t->flags, 0, 0);
 				hiTexes[hiTexCount] = *t;
+				hiTexes[hiTexCount].width = g.width;
+				hiTexes[hiTexCount].bpp = g.bpp;
+				hiTexes[hiTexCount].phrase = 8 * g.stride;
 				hiSlots[slot] = (u16) ++hiTexCount;
 				return hiTexCount;
 			}
@@ -267,8 +273,7 @@ static u32 hiTexOf(const struct HiTex* t) {
 				return hiSlots[slot];
 			}
 		}
-		memset(hiRec, 0, JAG_RAM_SIZE * sizeof(struct HiRec));
-		blitHiForget();
+		hiClear();
 	}
 }
 
@@ -302,13 +307,13 @@ u32 blitHiTexel(u32 tex, i32 u, i32 v, u32 fallback) {
 		return fallback;
 	}
 	const struct HiTex* t = &hiTexes[tex - 1];
-	struct Gen g;
-	genSetup(&g, t->base, t->flags, 0, 0);
-	g.x = u;
-	g.y = v;
-	u32 bit, s;
-	u32 const a = genAddress(&g, &bit), bytes = g.bpp >> 3, mask = (1u << g.bpp) - 1;
-	if (!hiRead(a + (bit >> 3), bytes, &s)) {
+	// As genAddress finds it.
+	u32 const x = (u32) u >> 16, y = (u32) (v >> 16) & 0xfff;
+	u64 const offset = ((u64) y * t->width + x) * t->bpp;
+	u32 const a = (u32) (t->base + (offset >> 6) * t->phrase + ((u32) offset & 63) / 8);
+	u32 const bytes = t->bpp >> 3, mask = (1u << t->bpp) - 1;
+	u32 s;
+	if (!hiRead(a, bytes, &s)) {
 		return fallback;
 	}
 	if ((t->bcomp && !(s & 1)) || (t->dcomp && s == (t->pat & mask))) {
@@ -329,6 +334,7 @@ static inline void hiNote(u32 a, u32 depth, u32 w, u32 tex, const struct Gen* a1
 	struct HiRec* r = &hiRec[a];
 	r->tex = (u16) tex;
 	if (tex) {
+		hiPages[a >> HI_PAGE_BITS] = 1;
 		r->tag = (u16) w;
 		r->u = a1->x;
 		r->v = a1->y;
@@ -343,6 +349,9 @@ static void hiRow(bool copy, u32 dp, u32 dbit, u32 sp, u32 sbit, u32 n, u32 bpp,
 		struct HiRec* const d = &hiRec[dp + (dbit >> 3)];
 		if (copy) {
 			*d = hiRec[sp + (sbit >> 3)];
+			if (d->tex) {
+				hiPages[(dp + (dbit >> 3)) >> HI_PAGE_BITS] = 1;
+			}
 			sbit += bpp;
 			if (sbit == 64) {
 				sbit = 0;
@@ -404,7 +413,7 @@ static void blit(int who) {
 	u32 hiTex = 0;
 	if (hi && src == &a1 && (cmd & SRCEN) && !(cmd & (PATDSEL | ADDDSEL)) && lfu == 12 && a1.depth == dst->depth) {
 		struct HiTex const t = { a1.base, B.reg[A1_FLAGS] & 0x7e3f, (u32) B.patd & dmask, !!(cmd & BCOMPEN),
-			(cmd & (DCOMPEN | CMPDST)) == DCOMPEN, !!(cmd & SRCSHADE), (i8) shade };
+			(cmd & (DCOMPEN | CMPDST)) == DCOMPEN, !!(cmd & SRCSHADE), (i8) shade, 0, 0, 0 };
 		hiTex = hiTexOf(&t);
 	}
 	u64 ticks = 0, budget = 1u << 24;

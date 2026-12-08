@@ -317,6 +317,10 @@ struct HiRec {
 	i32 u, v;
 };
 extern struct HiRec* hiRec;
+// Each 4 KB of the RAM: whether a pixel in it has had a record since the record began.
+enum { HI_PAGE_BITS = 12 };
+extern u8 hiPages[JAG_RAM_SIZE >> HI_PAGE_BITS];
+void hiClear(void);
 // blitter.c: the texel at (u, v) of a source a blit recorded, as that blit would have written it, or
 // `fallback` where it would have written nothing.
 u32 blitHiTexel(u32 tex, i32 u, i32 v, u32 fallback);
