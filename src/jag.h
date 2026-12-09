@@ -130,6 +130,7 @@ struct Jerry {
 	u16 rxLeft, rxRight;      // what the serial port last took in (from the CD unit)
 	i16 dacLeft, dacRight;    // what the converters are playing
 	u8 ws;                    // the word strobe
+	u64 wsAt;                 // when it last turned over, while that isn't an event (jerry.c)
 	u8 line;                  // its interrupt output to Tom
 	u64 timerStart[2];        // when each timer was last loaded
 	// Sound made from the converters' output: the time it is made up to, where in an output sample that

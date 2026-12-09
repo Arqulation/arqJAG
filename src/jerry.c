@@ -106,6 +106,23 @@ static u64 wordPeriod(void) {
 	return 32ull * ((J.sclk & 0xff) + 1);
 }
 
+// On its own clock with none of its interrupts asked for, nothing but a read of the strobe sees a word
+// go by: no event is made for each, and a read works the strobe out from when it last turned over.
+static inline bool serialQuiet(void) {
+	return (J.smode & 1) && !(J.smode & 0x38);
+}
+
+// The strobe brought up to time t, while no event turns it over (one is still to come for a word that
+// began before the port went quiet).
+static void serialCatchUp(u64 t) {
+	if (!serialQuiet() || jag.event[EV_I2S] != JAG_NEVER || t <= J.wsAt) {
+		return;
+	}
+	u64 const period = wordPeriod(), words = (t - J.wsAt) / period;
+	J.ws ^= (u8) (words & 1);
+	J.wsAt += words * period;
+}
+
 static void serialWord(void) {
 	J.ws ^= 1;
 	if ((J.smode & 0x20) || (J.smode & 0x08 && J.ws) || (J.smode & 0x10 && !J.ws)) {
@@ -120,6 +137,11 @@ void jerryI2s(void) {
 		return;
 	}
 	serialWord();
+	if (serialQuiet()) {
+		J.wsAt = jag.event[EV_I2S];
+		jagSchedule(EV_I2S, JAG_NEVER);
+		return;
+	}
 	jagSchedule(EV_I2S, jag.event[EV_I2S] + wordPeriod());
 }
 
@@ -143,7 +165,9 @@ u32 jerrySerialRead(u32 a) {
 	switch (a & 0x1c) {
 	case 0x08: return J.rxLeft;
 	case 0x0c: return J.rxRight;
-	case 0x10: return (u32) J.ws | (u32) J.ws << 1;
+	case 0x10:
+		serialCatchUp(jagTime(WHO_DSP));
+		return (u32) J.ws | (u32) J.ws << 1;
 	default: return 0;
 	}
 }
@@ -162,14 +186,21 @@ void jerrySerialWrite(u32 a, u32 v, int who) {
 		}
 		break;
 	}
-	case 0x10: J.sclk = v & 0xff; break;
+	case 0x10:
+		serialCatchUp(jagTime(who));
+		J.sclk = v & 0xff;
+		break;
 	case 0x14: {
-		bool const was = J.smode & 1;
+		bool const was = J.smode & 1, quiet = serialQuiet();
+		serialCatchUp(jagTime(who));
 		J.smode = v & 0x3f;
 		if (!was && (v & 1)) {
 			jagSchedule(EV_I2S, jagTime(who) + wordPeriod());
 		} else if (!(v & 1)) {
 			jagSchedule(EV_I2S, JAG_NEVER);
+		} else if (quiet && !serialQuiet() && jag.event[EV_I2S] == JAG_NEVER) {
+			// An interrupt asked for: words are events again, from the last turnover on.
+			jagSchedule(EV_I2S, J.wsAt + wordPeriod());
 		}
 		break;
 	}
