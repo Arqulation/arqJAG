@@ -88,7 +88,16 @@ work.
   commands used most compiled apart. On a Retroid Pocket 5's Cortex-A55 (1.8 GHz, the RK3566's
   core) the last of these made four of the eight 10 to 20% faster in Fast, and on a Retroid Pocket
   Nova's Cortex-A510 the first two made one 26% faster and another 9%. The README's table is from
-  before them.
+  before them. After those: a wait found is kept into the turns after it (a turn that begins with
+  the processor as the last one left it, its code unchanged and every place a round reads, noted
+  by the interpreter going round once, holding what it did, is passed over at once: 38 to 65% of the
+  DSP's turns in three of the eight); and the sound port's word strobe, while the port runs on its
+  own clock with none of its interrupts asked for, is worked out when it is read instead of being
+  an event at every word (one cartridge, which sets the fastest word clock, ended nine turns in ten
+  at that event). On the Cortex-A55 the cartridge with the fast word clock went from 95 to 150
+  frames a second, and two others are 3% faster. The strobe's change alters the sound of two
+  cartridges (two releases each) a little, the DSP's turns no longer being cut at every word, and
+  nothing else.
 - **Recompiler:** registers are kept in memory and each block ends at a jump. Blocks are set aside
   dormant with the words they were made from and revived when those words come back, as arqGBA's
   recompiler does. arqGBA's way in once with linked blocks, each block's most used registers in host
@@ -98,7 +107,11 @@ work.
   (a block with no stores is run from Run so a wait can be passed over) or at a register jump, which
   can't be linked, and blocks are too short for the loads and stores saved to outweigh those added.
   About 30% of the time is in compiled code; the rest is mostly Run going from block to block and
-  turn to turn, which is where a gain is left. Compiled code is not used while an interrupt waits on
+  turn to turn, which is where a gain is left. Leaving a wait passed over at the end of a block, each
+  block's state taken from the interpreter's round, and watching a wait across turns, were built as
+  well: watching across turns rested real waits (what ran in between looked like the loop's own
+  work), and without it the larger run loop was 1 to 3% slower than keeping a wait alone in
+  cartridges that never wait. Compiled code is not used while an interrupt waits on
   a multiply-and-accumulate run or while single stepping.
 - **Blitter fast paths.** A fill with the pattern and a copy with nothing to test go along a row in
   a loop of their own. Everything else (lines drawn with the increment, Z-buffered spans, shaded
