@@ -33,6 +33,25 @@ struct RISC_NAME(JitBlock) {
 static struct RISC_NAME(JitBlock) RISC_NAME(Blocks)[RISC_RAM_SIZE >> 1];
 static a64ins *RISC_NAME(JitCode), *RISC_NAME(JitNext), *RISC_NAME(JitEnd);
 static bool RISC_NAME(JitOff);
+static bool RISC_NAME(JitFull);  // out of room: everything compiled is dropped
+
+// Dormant blocks, as arqGBA's recompiler has them: every block compiled is set aside with the words it
+// was made from, and when the RAM changes under it and the same words come back (programs load one
+// piece of code over another again and again) it is revived, not compiled again. At most JIT_VERSIONS
+// are set aside for one place (code that writes into itself makes new ones all the time); when the
+// room for them or for code runs out, everything starts again.
+enum { JIT_DORMANT = 8192, JIT_DORMANT_WORDS = 1 << 19, JIT_VERSIONS = 8 };
+struct RISC_NAME(JitDormant) {
+	void (*code)(struct Risc* S);
+	u32 next;    // the next dormant block made at the same place, + 1 (0: none)
+	u32 source;  // where its words are in DormantWords
+	u16 words;   // how many, from its first instruction on
+	bool idle, pure;
+};
+static struct RISC_NAME(JitDormant) RISC_NAME(Dormant)[JIT_DORMANT];
+static u16 RISC_NAME(DormantWords)[JIT_DORMANT_WORDS];
+static u32 RISC_NAME(DormantAt)[RISC_RAM_SIZE >> 1];  // the latest dormant block made at each place, + 1
+static u32 RISC_NAME(DormantCount), RISC_NAME(DormantWordCount);
 
 struct RISC_NAME(JitCtx) {
 	struct A64 e;
@@ -47,11 +66,63 @@ struct RISC_NAME(JitCtx) {
 #define OFF(field) ((u32) offsetof(struct Risc, field))
 enum { XS = 19, XB = 22, XA = 25, XR = 24, XT = 28, XP = 29 };
 
+// The RAM changed under compiled code: no block is in use until it is found or compiled again.
 static void RISC_NAME(JitFlush)(void) {
 	memset(RISC_NAME(Blocks), 0, sizeof(RISC_NAME(Blocks)));
 	memset(RISC_NAME(Code), 0, sizeof(RISC_NAME(Code)));
-	RISC_NAME(JitNext) = RISC_NAME(JitCode);
+	if (RISC_NAME(JitFull)) {
+		RISC_NAME(JitNext) = RISC_NAME(JitCode);
+		memset(RISC_NAME(DormantAt), 0, sizeof(RISC_NAME(DormantAt)));
+		RISC_NAME(DormantCount) = RISC_NAME(DormantWordCount) = 0;
+		RISC_NAME(JitFull) = false;
+	}
 	RISC_NAME(JitDirty) = false;
+}
+
+// A dormant block made from what the RAM holds at start now, revived as b.
+static bool RISC_NAME(JitRevive)(u32 start, struct RISC_NAME(JitBlock)* b) {
+	u32 const at = (start - RISC_RAM_BASE) >> 1;
+	for (u32 k = RISC_NAME(DormantAt)[at]; k; k = RISC_NAME(Dormant)[k - 1].next) {
+		const struct RISC_NAME(JitDormant)* d = &RISC_NAME(Dormant)[k - 1];
+		const u16* words = &RISC_NAME(DormantWords)[d->source];
+		u32 w = 0;
+		while (w < d->words && RISC_NAME(Fetch)(start + 2 * w) == words[w]) {
+			w++;
+		}
+		if (w == d->words) {
+			for (w = 0; w < d->words; w++) {
+				RISC_NAME(Code)[RAM_INDEX(start + 2 * w)] = 1;
+			}
+			b->code = d->code;
+			b->idle = d->idle;
+			b->pure = d->pure;
+			return true;
+		}
+	}
+	return false;
+}
+
+// Sets aside the block just compiled at start from the words up to reach.
+static void RISC_NAME(JitSetAside)(u32 start, u32 reach, const struct RISC_NAME(JitBlock)* b) {
+	u32 const at = (start - RISC_RAM_BASE) >> 1, words = (reach - start) >> 1;
+	u32 versions = 0;
+	for (u32 k = RISC_NAME(DormantAt)[at]; k; k = RISC_NAME(Dormant)[k - 1].next) {
+		versions++;
+	}
+	if (versions >= JIT_VERSIONS) {
+		return;
+	}
+	if (RISC_NAME(DormantCount) == JIT_DORMANT || RISC_NAME(DormantWordCount) + words > JIT_DORMANT_WORDS) {
+		RISC_NAME(JitFull) = true;
+		RISC_NAME(JitDirty) = true;
+		return;
+	}
+	struct RISC_NAME(JitDormant)* d = &RISC_NAME(Dormant)[RISC_NAME(DormantCount)++];
+	*d = (struct RISC_NAME(JitDormant)) { b->code, RISC_NAME(DormantAt)[at], RISC_NAME(DormantWordCount), (u16) words, b->idle, b->pure };
+	for (u32 w = 0; w < words; w++) {
+		RISC_NAME(DormantWords)[RISC_NAME(DormantWordCount)++] = (u16) RISC_NAME(Fetch)(start + 2 * w);
+	}
+	RISC_NAME(DormantAt)[at] = RISC_NAME(DormantCount);
 }
 
 // Writes memory, or (the GPU's LOADP) reads it other than through the load the others use.
@@ -520,7 +591,7 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 	a64_eor_w_imm(e, 9, 9, 32);
 	a64_add_x_lsl(e, XA, XS, 9, 2);
 	a64_mov_x_imm(e, XR, (uintptr_t) RISC_RAM);
-	u32 pc = start;
+	u32 pc = start, reach = start;  // reach: past the last word read
 	bool ended = false;
 	b->idle = false;
 	b->pure = true;
@@ -535,6 +606,7 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 		for (u32 w = 0; w < words; w++) {
 			RISC_NAME(Code)[RAM_INDEX(pc + 2 * w)] = 1;
 		}
+		reach = pc + 2 * words > reach ? pc + 2 * words : reach;
 		if (RISC_NAME(JitStores)(code)) {
 			b->pure = false;
 		}
@@ -555,6 +627,7 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 		for (u32 w = 0; w < slotWords; w++) {
 			RISC_NAME(Code)[RAM_INDEX(slotAt + 2 * w)] = 1;
 		}
+		reach = slotAt + 2 * slotWords > reach ? slotAt + 2 * slotWords : reach;
 		u32 const relative = slotAt + (u32) (((i32) (op << 22) >> 27) * 2);
 		if (x.mac) {
 			a64_str_w(e, WZR, XS, OFF(mac));
@@ -651,12 +724,14 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 	}
 	if (e->full) {
 		// Out of room: everything is dropped, and the interpreter does this stretch this time.
+		RISC_NAME(JitFull) = true;
 		RISC_NAME(JitDirty) = true;
 		return false;
 	}
 	__builtin___clear_cache((char*) entry, (char*) e->p);
 	RISC_NAME(JitNext) = e->p;
 	b->code = (void (*)(struct Risc*)) (void*) entry;
+	RISC_NAME(JitSetAside)(start, reach, b);
 	return true;
 }
 
@@ -671,6 +746,12 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 // times they are run: a block's rest, kept from turn to turn, and seen before the block is run, so a
 // block resting costs little more than one that stores. It changes only how soon a wait is found, never
 // what running it does. A block that stores is never looked at, so it runs as it would without this.
+// A wait is watched for only when the turn has more than LOOP_LEFT ticks still to go: with fewer
+// there are no rounds to pass over worth the copy and the comparison (a processor kept to short turns
+// would pay for them over and over and pass over nothing).
+#ifndef LOOP_LEFT
+#define LOOP_LEFT 32
+#endif
 enum { LOOP_MOST = 8, LOOP_REST = 255 };
 static u32 RISC_NAME(LoopAt);                  // where the wait being watched goes round from, or 0
 static u32 RISC_NAME(LoopBlocks);              // blocks run since it was last there
@@ -727,8 +808,9 @@ static NOINLINE void RISC_NAME(JitRunPure)(const struct RISC_NAME(JitBlock)* b, 
 	} else if (start) {
 		RISC_NAME(LoopRound)[RISC_NAME(LoopBlocks)++] = at;
 	} else if (CHIP.pc <= at && RISC_NAME(InRam)(CHIP.pc)) {
-		// A jump back: where a wait would start going round, unless its first block is resting.
-		if (!LOOP_REST_AT(CHIP.pc)) {
+		// A jump back: where a wait would start going round, unless its first block is resting or the
+		// turn is nearly over.
+		if (!LOOP_REST_AT(CHIP.pc) && CHIP.clock + LOOP_LEFT < until) {
 			RISC_NAME(LoopAt) = CHIP.pc;
 			RISC_NAME(LoopBlocks) = 0;
 			RISC_NAME(LoopClock) = CHIP.clock;
@@ -748,7 +830,7 @@ static bool RISC_NAME(JitRun)(u64 until) {
 		RISC_NAME(JitFlush)();
 	}
 	struct RISC_NAME(JitBlock)* b = &RISC_NAME(Blocks)[(CHIP.pc - RISC_RAM_BASE) >> 1];
-	if (!b->code && !RISC_NAME(JitCompile)(CHIP.pc, b)) {
+	if (!b->code && !RISC_NAME(JitRevive)(CHIP.pc, b) && !RISC_NAME(JitCompile)(CHIP.pc, b)) {
 		return false;
 	}
 	if (b->idle) {
