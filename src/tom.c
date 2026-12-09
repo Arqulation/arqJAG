@@ -295,6 +295,27 @@ static u32 opBitmap(u64 p1, u32 data, u32 hscale) {
 static u16 hiLbuf[2][2][2 * JAG_LBUF];
 static bool hiTouched[2];
 
+// Whether each 2x line buffer is, for now, its console line buffer with every pixel doubled (in both
+// rows), and so isn't kept: after the background fills it, and while only objects that draw the same
+// at 2x as doubled (see opBitmapHi) are drawn on it. hiKeep makes it again from the console's line
+// buffer when something is to be drawn that isn't, or a processor is to write the console's buffer.
+static bool hiLazy[2];
+static bool hiFlat[2];
+
+static void hiKeep(u32 which) {
+	if (!hiLazy[which]) {
+		return;
+	}
+	const u16* from = T.lbuf[which];
+	u16* row = hiLbuf[which][0];
+	for (u32 i = 0; i < JAG_LBUF; i++) {
+		row[2 * i] = row[2 * i + 1] = from[i];
+	}
+	memcpy(hiLbuf[which][1], row, sizeof(hiLbuf[which][1]));
+	hiLazy[which] = false;
+	hiFlat[which] = true;
+}
+
 // The record of the pixel of 8 or 16 bits at a, if it is still the pixel there.
 static inline const struct HiRec* hiLive(u32 a, u32 depth) {
 	a &= 0xffffff;
@@ -422,13 +443,9 @@ static NOINLINE bool hiQuarters(u32 value, u32 depth, u32 a, u32 pa, u32 k, u32 
 	bool const across = hiNear(toRight, toRight2, fromLeft) && hiAcross(toRight.u, toRight.v, down1, fromAbove);
 	bool const down = hiNear(down1, down2, fromAbove) && hiAcross(down1.u, down1.v, toRight, fromLeft);
 	i32 const hu = toRight.u, hv = toRight.v, wu = down1.u, wv = down1.v;
-	if (across) {
-		q[1] = blitHiTexel(p->tex, p->u + hu / 2, p->v + hv / 2, value);
+	if (across || down) {
+		blitHiQuarters(p->tex, p->u, p->v, hu, hv, wu, wv, across, down, q);
 	}
-	if (down) {
-		q[2] = blitHiTexel(p->tex, p->u + wu / 2, p->v + wv / 2, value);
-	}
-	q[3] = across && down ? blitHiTexel(p->tex, p->u + hu / 2 + wu / 2, p->v + hv / 2 + wv / 2, value) : across ? q[1] : q[2];
 	return true;
 }
 
@@ -448,9 +465,8 @@ static inline bool hiAnyRecord(u32 a, u32 size) {
 	return false;
 }
 
-// Whether each of the two 2x line buffers has its two rows the same: so after the background fills
-// it, until something draws its rows apart. Then only one row is converted for the picture.
-static bool hiFlat[2];
+// hiFlat: whether each of the two 2x line buffers has its two rows the same: so after the background
+// fills it, until something draws its rows apart. Then only one row is converted for the picture.
 
 static inline void hiPut(u16* buffer, i32 x, u32 v, u32 depth, bool rmw, u32 base) {
 	if (depth == 5) {
@@ -483,6 +499,14 @@ static void opBitmapHi(u64 p1, const u32 data[2], const u32 sub[2], u32 next, u3
 	bool const one = data[0] == data[1];
 	u32 const span = iwidth * pitch * 8;
 	bool const sampled = (depth == 3 || depth == 4) && (hiAnyRecord(data[0], span) || (!one && hiAnyRecord(data[1], span)));
+	// Drawn at 2x, an object of 16 bits or fewer at its own size with no records is its 1x pixels
+	// doubled: on a doubled buffer it needn't be drawn again.
+	if (hiLazy[T.writing]) {
+		if (!sampled && one && hscale == 0x20 && depth <= 4) {
+			return;
+		}
+		hiKeep(T.writing);
+	}
 	// A phrase of zeros draws nothing, as at 1x (without records, which could make something of it).
 	bool const zeroNothing = !sampled && hscale == 0x20 && (trans || (rmw && (depth == 4 || !T.clut[base])));
 	bool found = false;
@@ -596,11 +620,12 @@ static void opRun(void) {
 				u64 const p1 = opPhrase(a + 8);
 				u32 const dwidth = p1 >> 18 & 0x3ff;
 				if ((p0 & 7) == 0) {
-					ticks += 3 + 3 * opBitmap(p1, data, 0x20);
+					// At 2x first: it may need the console's line buffer as it was before the object.
 					if (UNLIKELY(jagHiRes)) {
 						u32 const d[2] = { data, data }, sub[2] = { 0, 1 };
 						opBitmapHi(p1, d, sub, dwidth * 8, 0x20);
 					}
+					ticks += 3 + 3 * opBitmap(p1, data, 0x20);
 					height--;
 					data += dwidth * 8;
 				} else {
@@ -610,10 +635,10 @@ static void opRun(void) {
 					u64 p2 = opPhrase(a + 16);
 					u32 const hscale = p2 & 0xff, vscale = p2 >> 8 & 0xff;
 					i32 remainder = (i32) (p2 >> 16 & 0xff) - 0x20;
-					ticks += 6 + 3 * opBitmap(p1, data, hscale);
 					if (UNLIKELY(jagHiRes)) {
 						opScaledHi(p1, p2, data, height, dwidth * 8, hscale);
 					}
+					ticks += 6 + 3 * opBitmap(p1, data, hscale);
 					while (remainder < 0 && vscale && height) {
 						remainder += (i32) vscale;
 						height--;
@@ -884,10 +909,13 @@ static void showLine(void) {
 	if (LIKELY(!jagHiRes)) {
 		return;
 	}
-	if (hiTouched[T.writing]) {
+	// A doubled buffer is shown as the console's line doubled, except in 24-bit colour, where the 2x
+	// buffer's pixels are laid out differently.
+	if (hiTouched[T.writing] || (hiLazy[T.writing] && mode != 1)) {
 		hiDouble(row, out);
 		return;
 	}
+	hiKeep(T.writing);
 	// Two rows the same are made once.
 	u32* hi = jagVideoHi + 2 * row * JAG_HI_WIDTH;
 	bool const flat = hiFlat[T.writing];
@@ -926,10 +954,7 @@ static void startLine(void) {
 			buffer[i] = bg;
 		}
 		if (UNLIKELY(jagHiRes)) {
-			for (unsigned i = 0; i < 2 * JAG_LBUF; i++) {
-				hiLbuf[T.writing][0][i] = hiLbuf[T.writing][1][i] = bg;
-			}
-			hiFlat[T.writing] = true;
+			hiLazy[T.writing] = true;
 		}
 	}
 	if (T.opOff) {
@@ -1059,6 +1084,9 @@ void tomWrite16(u32 a, u16 v, u16 mask, int who) {
 		u32 const index = (off & 0x7ff) >> 1;
 		u32 const which = off < 0x1000 ? 0 : off < 0x1800 ? 1 : T.writing;
 		if (index < JAG_LBUF) {
+			if (UNLIKELY(jagHiRes)) {
+				hiKeep(which);
+			}
 			u16* entry = &T.lbuf[which][index];
 			*entry = (u16) ((*entry & ~mask) | (v & mask));
 			hiTouched[which] = true;

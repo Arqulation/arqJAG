@@ -321,9 +321,10 @@ extern struct HiRec* hiRec;
 enum { HI_PAGE_BITS = 12 };
 extern u8 hiPages[JAG_RAM_SIZE >> HI_PAGE_BITS];
 void hiClear(void);
-// blitter.c: the texel at (u, v) of a source a blit recorded, as that blit would have written it, or
-// `fallback` where it would have written nothing.
-u32 blitHiTexel(u32 tex, i32 u, i32 v, u32 fallback);
+// blitter.c: a pixel's other three quarters, q[1] to q[3], from its place (u, v) in source tex and the steps to its
+// right (hu, hv) and lower (wu, wv) neighbours' places, half way along each step taken; q[0] is the
+// pixel, and what a quarter is when its step isn't taken or its texel can't be had.
+void blitHiQuarters(u32 tex, i32 u, i32 v, i32 hu, i32 hv, i32 wu, i32 wv, bool across, bool down, u32 q[4]);
 // Whether two recorded sources are the same picture (drawn with different shading, say).
 bool blitHiSameSource(u32 a, u32 b);
 void blitHiForget(void);

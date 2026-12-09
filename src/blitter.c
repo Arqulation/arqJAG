@@ -302,11 +302,9 @@ bool blitHiSameSource(u32 a, u32 b) {
 	return hiTexes[a - 1].base == hiTexes[b - 1].base && hiTexes[a - 1].flags == hiTexes[b - 1].flags;
 }
 
-u32 blitHiTexel(u32 tex, i32 u, i32 v, u32 fallback) {
-	if (!tex || tex > hiTexCount) {
-		return fallback;
-	}
-	const struct HiTex* t = &hiTexes[tex - 1];
+// A texel of source t at (u, v), as the blit would have written it; fallback if it would have left
+// the pixel unwritten or can't be read.
+static inline u32 hiTexel(const struct HiTex* t, i32 u, i32 v, u32 fallback) {
 	// As genAddress finds it.
 	u32 const x = (u32) u >> 16, y = (u32) (v >> 16) & 0xfff;
 	u64 const offset = ((u64) y * t->width + x) * t->bpp;
@@ -323,6 +321,21 @@ u32 blitHiTexel(u32 tex, i32 u, i32 v, u32 fallback) {
 		s = (s & ~0xffu) | saturate((i32) (s & 0xff) + t->shade, 0xff);
 	}
 	return s & mask;
+}
+
+void blitHiQuarters(u32 tex, i32 u, i32 v, i32 hu, i32 hv, i32 wu, i32 wv, bool across, bool down, u32 q[4]) {
+	if (!tex || tex > hiTexCount) {
+		return;
+	}
+	const struct HiTex* t = &hiTexes[tex - 1];
+	u32 const value = q[0];
+	if (across) {
+		q[1] = hiTexel(t, u + hu / 2, v + hv / 2, value);
+	}
+	if (down) {
+		q[2] = hiTexel(t, u + wu / 2, v + wv / 2, value);
+	}
+	q[3] = across && down ? hiTexel(t, u + hu / 2 + wu / 2, v + hv / 2 + wv / 2, value) : across ? q[1] : q[2];
 }
 
 // A pixel the blitter wrote: recorded if it is a texel of a source A1 walked (tex), forgotten if not.
