@@ -54,7 +54,7 @@ static u32 RISC_NAME(Exit);
 // time or be changed by the reading.
 static u32 RISC_NAME(Outside);
 #if RISC_HAS_JIT
-// While a wait's round is run by the interpreter to be noted (riscjit.inc, WaitNote): every place in
+// While a wait's round is run by the interpreter to be noted (riscjit.inc, Probe): every place in
 // RAM it loads from, with the size and what it held. A load from anywhere else, a matrix multiply
 // (which reads the RAM itself) or more than WAIT_READS places, and the round can't be noted.
 enum { WAIT_READS = 16 };
@@ -210,6 +210,13 @@ static inline bool RISC_NAME(InRam)(u32 a) {
 }
 
 static NOINLINE u32 RISC_NAME(LoadOut)(u32 a, u32 size) {
+#if RISC_HAS_JIT
+	// A wait's round gone round without being kept (riscjit.inc, Probe) reads nothing but RAM.
+	if (UNLIKELY(RISC_NAME(Noting)) && (a >= 0x800000 || RISC_NAME(IsLocal)(a))) {
+		RISC_NAME(Outside) = 1;
+		return 0;
+	}
+#endif
 	if (RISC_NAME(IsLocal)(a)) {
 		RISC_NAME(Outside) = 1;
 		return RISC_NAME(LocalRead)(a & ~3u);
@@ -831,8 +838,8 @@ static inline bool RISC_NAME(Running)(void) {
 // Runs it until its clock reaches until (a little past: instructions aren't split).
 void RISC_NAME(Run)(u64 until) {
 #if RISC_HAS_JIT
-	RISC_NAME(LoopAt) = 0;  // a wait is looked for only within one turn: between turns the others run
 	RISC_NAME(WaitTurn)(until);
+	RISC_NAME(HeadsOn) = RISC_NAME(HeadCount) && !RISC_NAME(WaitPassed);
 #endif
 	while (CHIP.clock < until) {
 		if (!RISC_NAME(Running)()) {
@@ -846,9 +853,6 @@ void RISC_NAME(Run)(u64 until) {
 		if (RISC_MODE == MODE_FAST && !CHIP.single && !CHIP.fw && !(CHIP.mac && CHIP.latch) && RISC_NAME(JitRun)(until)) {
 			continue;
 		}
-		if (RISC_MODE == MODE_FAST) {
-			RISC_NAME(LoopAt) = 0;  // an instruction of the interpreter's isn't part of a wait
-		}
 #endif
 		// A single step is used up by the instruction it let run, not by one that asked for it.
 		bool const stepped = CHIP.single;
@@ -859,6 +863,9 @@ void RISC_NAME(Run)(u64 until) {
 	}
 #if RISC_HAS_JIT
 	RISC_NAME(WaitTurnEnd)();
+	if (RISC_MODE == MODE_FAST) {
+		RISC_NAME(SpanTurnEnd)();
+	}
 #endif
 }
 
@@ -874,6 +881,6 @@ void RISC_NAME(Power)(void) {
 	memset(&CHIP, 0, sizeof(CHIP));
 #if RISC_HAS_JIT
 	RISC_NAME(JitDirty) = true;
-	RISC_NAME(WaitRound) = 0;
+	RISC_NAME(WaitsForget)();
 #endif
 }

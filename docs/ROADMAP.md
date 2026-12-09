@@ -97,22 +97,26 @@ work.
   at that event). On the Cortex-A55 the cartridge with the fast word clock went from 95 to 150
   frames a second, and two others are 3% faster. The strobe's change alters the sound of two
   cartridges (two releases each) a little, the DSP's turns no longer being cut at every word, and
-  nothing else.
+  nothing else. Then the recompiler's blocks were linked and waits looked for only at loop heads
+  (below): every one of the eight is faster on the Cortex-A55, from under 1% to 32% (that cartridge from
+  150 to 198 frames a second, another 22%, another 14%), with nothing it does changed.
 - **Recompiler:** registers are kept in memory and each block ends at a jump. Blocks are set aside
   dormant with the words they were made from and revived when those words come back, as arqGBA's
-  recompiler does. arqGBA's way in once with linked blocks, each block's most used registers in host
-  registers, and flags left unstored where they are set again before anything sees them were all
-  built and tried: the pictures and the fuzz test were unchanged, but on a Cortex-A55 core none was
-  faster beyond noise (-3.6% to +2.6% across eight cartridges). Most blocks end in the wait search
-  (a block with no stores is run from Run so a wait can be passed over) or at a register jump, which
-  can't be linked, and blocks are too short for the loads and stores saved to outweigh those added.
-  About 30% of the time is in compiled code; the rest is mostly Run going from block to block and
-  turn to turn, which is where a gain is left. Leaving a wait passed over at the end of a block, each
-  block's state taken from the interpreter's round, and watching a wait across turns, were built as
-  well: watching across turns rested real waits (what ran in between looked like the loop's own
-  work), and without it the larger run loop was 1 to 3% slower than keeping a wait alone in
-  cartridges that never wait. Compiled code is not used while an interrupt waits on
-  a multiply-and-accumulate run or while single stepping.
+  recompiler does. Compiled code is entered once a turn, as arqGBA's is, and goes from block to block
+  without the run loop: a block's known exits are linked to the next block, and a jump through a
+  register looks its target up in a table, both only while the turn has time left and no store has
+  asked for the run loop. Waits are looked for as arqGBA looks for idle loops: a loop whose turns keep
+  ending inside it has its head compiled to leave for the run loop once a turn, and there the
+  interpreter goes round it once without keeping anything (the processor is put back as it was, so
+  turns end where compiled code ends them); one that comes back as it began is passed over by whole
+  rounds. Before, a block with no stores went back to the run loop after every run to be watched for
+  a wait, which is why linking alone was no faster. Each block's most used registers in host
+  registers, and flags left unstored where they are set again before anything sees them, were built
+  and tried with linking and were not faster beyond noise: blocks are too short for the loads and
+  stores saved to outweigh those added. A table of waits found, to know one again without going round
+  it, was slower (it was rarely the same wait), and so was going round twice to let the loop settle
+  first. Compiled code is not used while an interrupt waits on a multiply-and-accumulate run or while
+  single stepping.
 - **Blitter fast paths.** A fill with the pattern and a copy with nothing to test go along a row in
   a loop of their own. Everything else (lines drawn with the increment, Z-buffered spans, shaded
   or compared copies) goes a pixel at a time through the full loop, which has a compiled copy of
