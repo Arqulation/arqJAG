@@ -195,6 +195,21 @@ static void stepLanes(u32 cmd) {
 	}
 }
 
+// The Z lanes moved on by n steps at once: each stops at the end it goes towards, so n steps are the
+// increment n times over, stopped there, as stepLanes would leave them.
+static void stepZ(u32 n) {
+	i64 const add = (i64) (i32) B.reg[B_ZINC] * n;
+	u64 whole = 0, frac = 0;
+	for (int lane = 0; lane < 4; lane++) {
+		i64 z = (i64) ((((u32) (B.srcz1 >> (16 * lane)) & 0xffff) << 16 | ((u32) (B.srcz2 >> (16 * lane)) & 0xffff))) + add;
+		z = z < 0 ? 0 : z > 0xffffffff ? 0xffffffff : z;
+		whole |= (u64) ((u64) z >> 16) << (16 * lane);
+		frac |= (u64) ((u64) z & 0xffff) << (16 * lane);
+	}
+	B.srcz1 = whole;
+	B.srcz2 = frac;
+}
+
 // A generator that goes along a row a pixel at a time, of whole bytes: each pixel the next in its
 // phrase, and after a phrase's last the first of the next (stride phrases on).
 static inline bool genAlong(const struct Gen* g) {
@@ -381,8 +396,8 @@ static void hiRow(bool copy, u32 dp, u32 dbit, u32 sp, u32 sbit, u32 n, u32 bpp,
 	}
 }
 
-static void blit(int who) {
-	u32 const cmd = B.reg[B_CMD];
+// A blit with command cmd (see blit).
+static inline ALWAYS_INLINE void blitAs(int who, u32 const cmd) {
 	struct Gen a1, a2;
 	genSetup(&a1, B.reg[A1_BASE], B.reg[A1_FLAGS], B.reg[A1_PIXEL], B.reg[A1_FPIXEL]);
 	genSetup(&a2, B.reg[A2_BASE], B.reg[A2_FLAGS], B.reg[A2_PIXEL], 0);
@@ -402,6 +417,11 @@ static void blit(int who) {
 	u32 const smask = src->depth == 5 ? 0xffffffffu : (1u << src->bpp) - 1;
 	u32 const zmode = dst->depth == 4 ? cmd >> 18 & 7 : 0, lfu = cmd >> 21 & 15;
 	i32 const shade = (i8) (B.reg[B_IINC] >> 16);
+	// Z stepped where nothing in the blit reads it (no Z comparison or write) is stepped once at the
+	// end, by all its steps together (stepZ).
+	bool const laterZ = (cmd & GOURZ) && !zmode && !(cmd & DSTWRZ);
+	u32 const laneCmd = laterZ ? cmd & ~(u32) GOURZ : cmd;
+	u32 zSteps = 0;
 	u32 const inner = B.reg[B_COUNT] & 0xffff;
 	u32 outer = B.reg[B_COUNT] >> 16;
 	if (!outer) {
@@ -465,7 +485,8 @@ static void blit(int who) {
 						dp += dskip;
 					}
 					if (!phrase || dx == perPhrase - 1 || count - k == 1) {
-						stepLanes(cmd);
+						stepLanes(laneCmd);
+						zSteps += laterZ;
 						ticks += cycle;
 					}
 				}
@@ -564,7 +585,8 @@ static void blit(int who) {
 				a2.y += a2.ysub ? -0x10000 : 0x10000;
 			}
 			if (!phrase || dx == perPhrase - 1 || count == 1) {
-				stepLanes(cmd);
+				stepLanes(laneCmd);
+				zSteps += laterZ;
 				ticks += cycle;
 			}
 		}
@@ -591,6 +613,9 @@ static void blit(int who) {
 			a2.y += (i32) ((B.reg[A2_STEP] >> 16) << 16);
 		}
 	}
+	if (zSteps) {
+		stepZ(zSteps);
+	}
 	// The pointers are left where the blit took them.
 	B.reg[A1_PIXEL] = ((u32) a1.y & 0xffff0000) | (u32) a1.x >> 16;
 	B.reg[A1_FPIXEL] = ((u32) a1.y & 0xffff) << 16 | ((u32) a1.x & 0xffff);
@@ -615,6 +640,25 @@ static void blit(int who) {
 		}
 	}
 	jagSchedule(EV_BLIT, B.busyUntil);
+}
+
+// A blit. The commands programs use most for blits that go through the full loop have copies of it of
+// their own, with what they don't do left out: the same blit, compiled for that command.
+static void blit(int who) {
+	u32 const cmd = B.reg[B_CMD];
+	u32 const outside = UPDA1F | UPDA1 | UPDA2 | DSTA2 | BUSHI, rest = cmd & outside;
+	switch (cmd & ~outside) {
+	case SRCSHADE | 12 << 21 | GOURZ | SRCEN: blitAs(who, rest | SRCSHADE | 12 << 21 | GOURZ | SRCEN); break;
+	case SRCSHADE | 12 << 21 | GOURZ | CLIP_A1 | SRCEN: blitAs(who, rest | SRCSHADE | 12 << 21 | GOURZ | CLIP_A1 | SRCEN); break;
+	case DCOMPEN | 12 << 21 | CLIP_A1 | SRCEN: blitAs(who, rest | DCOMPEN | 12 << 21 | CLIP_A1 | SRCEN); break;
+	case 12 << 21 | SRCEN: blitAs(who, rest | 12 << 21 | SRCEN); break;
+	case 12 << 21: blitAs(who, rest | 12 << 21); break;
+	case 12 << 21 | 4 << 18 | GOURZ | DSTWRZ | DSTENZ | DSTEN | SRCEN:
+		blitAs(who, rest | 12 << 21 | 4 << 18 | GOURZ | DSTWRZ | DSTENZ | DSTEN | SRCEN);
+		break;
+	case PATDSEL | GOURD: blitAs(who, rest | PATDSEL | GOURD); break;
+	default: blitAs(who, cmd); break;
+	}
 }
 
 void blitEvent(void) {

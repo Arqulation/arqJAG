@@ -81,15 +81,28 @@ work.
   output 19%, the RISC processors' run loops, wait search and interpreted instructions 18% (the
   wait search's state copies and compares 5% of it), the blitter 13% (most of it the
   pixel-at-a-time loop for Z-buffered, shaded spans), the 68000 with its reads of the bus 13%.
+  Since then, still leaving every picture and sound as it was: a wait is watched for only when the
+  turn has more than 32 ticks to go (a processor kept to short turns compared its state some 25,000
+  times a frame and passed over nothing); compiled code is revived when the same code is loaded
+  again; and the blitter's Z, stepped where nothing reads it, is stepped once at the end, with the
+  commands used most compiled apart. On a Retroid Pocket 5's Cortex-A55 (1.8 GHz, the RK3566's
+  core) the last of these made four of the eight 10 to 20% faster in Fast, and on a Retroid Pocket
+  Nova's Cortex-A510 the first two made one 26% faster and another 9%. The README's table is from
+  before them.
 - **Recompiler:** registers are kept in memory and each block ends at a jump; keeping the busiest
-  in host registers and chaining blocks are the first two gains. Going on from a block's end to
+  in host registers and chaining blocks are the first two gains. Blocks are set aside dormant with
+  the words they were made from and revived when those words come back, as arqGBA's recompiler does.
+  arqGBA's recompiler, the model for this one, enters compiled code once, links blocks and keeps
+  every guest register in a host register; a RISC processor has 32 registers in each of two banks,
+  more than the host has to spare, so which to keep there is a choice arqGBA doesn't make. Going on from a block's end to
   the next block's own entry (one shared piece of code making JitRun's tests) was tried and was no
   faster on the RK3566 than going back to JitRun, since each block saves and restores its frame:
   chaining needs blocks joined inside one frame. Compiled code is not used while an interrupt
   waits on a multiply-and-accumulate run or while single stepping.
 - **Blitter fast paths.** A fill with the pattern and a copy with nothing to test go along a row in
   a loop of their own. Everything else (lines drawn with the increment, Z-buffered spans, shaded
-  or compared copies) goes a pixel at a time through the full loop.
+  or compared copies) goes a pixel at a time through the full loop, which has a compiled copy of
+  its own for each of the seven commands programs use most there.
 - **Line output:** each line's buffer is filled and converted whether or not it changed (a CRY
   pixel the same as the one before it is not converted again).
 - **Run-ahead and rewind.** A state is 2.1 MB and saves or loads in under 0.1 ms on the mini PC, so
@@ -116,8 +129,8 @@ replays and the link cable are unaffected and it can be turned on and off at any
   option (`jagrun -2`, README). Left: a texture the graphics processor draws itself is shown as the
   console's, enlarged; a pixel the 68000 or a RISC processor overwrote with the value it had keeps
   its record; a texture kept as a strip is sharpened one way only; the 2x picture's cost on the
-  slower handhelds (on a Cortex-A510 core eight cartridges run at 37 to 125 frames a second at 2x,
-  against 110 to 288 at 1x, so the slowest are below full speed); and the standalone app's own
+  slower handhelds (on a Cortex-A510 core eight cartridges run at 38 to 217 frames a second at 2x,
+  against 139 to 290 at 1x, so the slowest are below full speed); and the standalone app's own
   scaling filters at 2x.
 - **Texture dumping and replacement**, once there is a 2x picture to put them in.
 - **Shading at more than eight bits.** Not planned: the blitter's intensity is eight bits whole and

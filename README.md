@@ -80,7 +80,8 @@ day, gave 726 to 1,333 and 586 to 1,071, so the change costs up to about 3% ther
 figures are likely that much lower now. On the RG353M Fast is above full speed for all eight cartridges, the slowest at 80 frames a second
 over its demo; Exact and Balanced are short of 60 on three of the eight there. On the Nova's A715
 cores every mode is above 200 frames a second for all eight. A frontend's picture and sound cost
-more on top of these figures.
+more on top of these figures. Later changes (docs/ROADMAP.md, Speed) made Fast up to 26% faster
+again on the handhelds' slower cores; the table is from before them.
 
 ## Building
 
@@ -159,8 +160,8 @@ picture the pixel came from; the 2x picture samples each such pixel's other thre
 to its neighbours' places, and draws an object the object processor shrinks with the pixels and
 lines the console leaves out. Everything else is the console's picture enlarged. A texture the
 graphics processor draws by itself, not through the blitter, gains nothing. On one of the Retroid Pocket
-Nova's slowest cores (a Cortex-A510) the eight cartridges timed for speed run at 37 to 125 frames a
-second at 2x in Fast, against 110 to 288 without it.
+Nova's slowest cores (a Cortex-A510) the eight cartridges timed for speed run at 38 to 217 frames a
+second at 2x in Fast, against 139 to 290 without it.
 
 ## Sources
 

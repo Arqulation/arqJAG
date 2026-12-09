@@ -23,10 +23,12 @@ typedef int64_t i64;
 
 #if defined(__GNUC__) || defined(__clang__)
 #define NOINLINE __attribute__((noinline))
+#define ALWAYS_INLINE __attribute__((always_inline))
 #define LIKELY(x) __builtin_expect(!!(x), 1)
 #define UNLIKELY(x) __builtin_expect(!!(x), 0)
 #else
 #define NOINLINE
+#define ALWAYS_INLINE
 #define LIKELY(x) (x)
 #define UNLIKELY(x) (x)
 #endif
