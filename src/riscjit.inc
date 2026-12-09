@@ -572,7 +572,9 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 			RISC_NAME(JitOff) = true;
 			return false;
 		}
-		RISC_NAME(JitEnd) = RISC_NAME(JitCode) + JIT_CODE / sizeof(a64ins);
+		// One instruction short of the end: a branch emitted once the code is out of room is where the
+		// room ends, and is still patched (the block is then dropped).
+		RISC_NAME(JitEnd) = RISC_NAME(JitCode) + JIT_CODE / sizeof(a64ins) - 1;
 		RISC_NAME(JitNext) = RISC_NAME(JitCode);
 	}
 	u32 const last = RISC_RAM_BASE + RISC_RAM_SIZE;
