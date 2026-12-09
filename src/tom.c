@@ -244,6 +244,23 @@ static u32 opBitmap(u64 p1, u32 data, u32 hscale) {
 				}
 				continue;
 			}
+			if (depth < 4 && !rmw && inside) {
+				// Through the palette, written as they are.
+				u32 const m = (u32) mask;
+				if (trans) {
+					for (u32 k = 0; k < count; k++, shift -= bpp, x += step) {
+						u32 const pix = (u32) (phrase >> shift) & m;
+						if (pix) {
+							buffer[x] = T.clut[base | pix];
+						}
+					}
+				} else {
+					for (u32 k = 0; k < count; k++, shift -= bpp, x += step) {
+						buffer[x] = T.clut[base | ((u32) (phrase >> shift) & m)];
+					}
+				}
+				continue;
+			}
 			for (u32 k = 0; k < count; k++, shift -= bpp, x += step) {
 				u32 const pix = (u32) (phrase >> shift & mask);
 				if ((trans && !pix) || (!inside && (x < 0 || x >= limit))) {
@@ -782,6 +799,25 @@ static inline u32 convertLine(u32* out, const u16* buffer, u32 x, u32 to, u32 at
 			u16 const pix = buffer[at >> 4];
 			out[x] = pix & 1 ? rgb16(pix & 0xfffe) : cry(pix);
 		}
+	} else if (mode == 0 && !(step & 15) && at < limit) {
+		// Each column a whole number of the buffer's pixels on (the line's pixels as wide as the
+		// picture's, most often): four at a time, none waiting on the one before.
+		u32 const stride = step >> 4, left = (limit - at + step - 1) / step;
+		u32 const count = to - x < left ? to - x : left;
+		const u16* from = buffer + (at >> 4);
+		u32* into = out + x;
+		u32 k = 0;
+		for (; k + 4 <= count; k += 4, from += 4 * stride, into += 4) {
+			u16 const a = from[0], b = from[stride], c = from[2 * stride], d = from[3 * stride];
+			into[0] = cry(a);
+			into[1] = cry(b);
+			into[2] = cry(c);
+			into[3] = cry(d);
+		}
+		for (; k < count; k++, from += stride) {
+			*into++ = cry(*from);
+		}
+		x += count;
 	} else if (mode == 0) {
 		// A pixel the same as the one before (most are) is the same colour.
 		u32 last = 0x10000, colour = 0;

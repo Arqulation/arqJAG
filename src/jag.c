@@ -14,7 +14,7 @@
 struct Jaguar jag;
 u8* jagRom;
 u32 jagRomSize;
-static u32 romMask = 0xffffff;  // which address lines the cartridge's ROMs decode
+u32 jagRomMask = 0xffffff;  // which address lines the cartridge's ROMs decode
 const u8* jagBios;
 i32 jagWaveRom[1024];
 u32* jagVideo;
@@ -114,7 +114,7 @@ u16 jagRead16(u32 a, int who) {
 		}
 		// A cartridge of one, two or four megabytes doesn't decode the address lines above its size, so
 		// it is seen again up to DFFFFF (docs/OPEN-QUESTIONS.md, 29).
-		a = (a - 0x800000) & romMask;
+		a = (a - 0x800000) & jagRomMask;
 		return a < jagRomSize ? (u16) (jagRom[a] << 8 | jagRom[a + 1]) : 0xffff;
 	}
 	if (a < 0xe20000) {
@@ -321,7 +321,7 @@ static void unload(void) {
 	jagRom = NULL;
 	program = NULL;
 	jagRomSize = 0;
-	romMask = 0xffffff;
+	jagRomMask = 0xffffff;
 	programSize = 0;
 	headerMade = false;
 }
@@ -427,7 +427,7 @@ bool jagLoad(const u8* data, size_t size) {
 		return false;
 	}
 	memcpy(jagRom + skip, data, size);
-	romMask = jagRomSize >= 0x100000 && !(jagRomSize & (jagRomSize - 1)) ? jagRomSize - 1 : 0xffffff;
+	jagRomMask = jagRomSize >= 0x100000 && !(jagRomSize & (jagRomSize - 1)) ? jagRomSize - 1 : 0xffffff;
 	if (headerless) {
 		static const u8 header[8] = { 4, 4, 4, 4, 0x00, 0x80, 0x20, 0x00 };
 		memset(jagRom, 0xff, skip);

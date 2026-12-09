@@ -68,6 +68,12 @@ static inline u16 cpuRead(u32 a) {
 		}
 	} else {
 		jag.cpu.clock += a < 0x800000 ? CPU_RAM_WAIT : cpuRomWait();
+		// The cartridge, where most programs run, read here as jagRead16 reads it.
+		u32 const c = a & 0xfffffe;
+		if (c >= 0x800000 && c < 0xdfff00 && !jag.cd.slot) {
+			u32 const at = (c - 0x800000) & jagRomMask;
+			return at < jagRomSize ? (u16) (jagRom[at] << 8 | jagRom[at + 1]) : 0xffff;
+		}
 	}
 	return jagRead16(a, WHO_M68K);
 }

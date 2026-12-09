@@ -215,6 +215,7 @@ extern struct Jaguar jag;
 // the DSP's wave table ROM as longs.
 extern u8* jagRom;
 extern u32 jagRomSize;
+extern u32 jagRomMask;  // the address lines a cartridge decodes (jagRead16)
 extern const u8* jagBios;
 extern i32 jagWaveRom[1024];
 // The picture: jagVideo holds JAG_VIDEO_WIDTH * JAG_VIDEO_HEIGHT pixels (0x00RRGGBB), of which the first

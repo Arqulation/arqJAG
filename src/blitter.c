@@ -73,9 +73,10 @@ static inline u32 genAddress(const struct Gen* g, u32* bit) {
 		y &= g->maskY;
 	}
 	y &= 0xfff;
-	i64 const offset = ((i64) y * (i32) g->width + x) * (i32) g->bpp;
+	// Neither X nor Y is below zero here, and a pixel is a power of two bits.
+	u64 const offset = (u64) ((u32) y * g->width + (u32) x) << g->depth;
 	*bit = (u32) offset & 63;
-	return (u32) (g->base + (offset >> 6) * 8 * g->stride) & 0xffffff;
+	return (g->base + (u32) (offset >> 6) * 8 * g->stride) & 0xffffff;
 }
 
 static inline u32 bus8(u32 a) {
@@ -396,6 +397,8 @@ static void hiRow(bool copy, u32 dp, u32 dbit, u32 sp, u32 sbit, u32 n, u32 bpp,
 	}
 }
 
+enum { PLAIN_ROW = 16 };
+
 // A blit with command cmd (see blit).
 static inline ALWAYS_INLINE void blitAs(int who, u32 const cmd) {
 	struct Gen a1, a2;
@@ -430,19 +433,26 @@ static inline ALWAYS_INLINE void blitAs(int who, u32 const cmd) {
 	// What a step of the inner loop costs: two ticks (a memory cycle on a page of the RAM already open)
 	// for its write and for each of its reads.
 	u32 const cycle = 2 + 2 * (!!(cmd & SRCEN) + !!(cmd & DSTEN) + !!(cmd & SRCENZ) + !!(cmd & DSTENZ) + !!(cmd & DSTWRZ));
-	// The plain blits, most of what programs do: a fill with the pattern data and a copy of the source,
-	// with nothing read that isn't used, nothing that stops a pixel being written and no line steps
-	// inside a line. When the pixels of a line are a row in the RAM for both generators they are done
-	// in a loop that does only that: the same pixels written in the same order, the shading stepped
-	// and the time counted where the loop below would, the pointers left where it would leave them.
-	u32 const tests = BCOMPEN | DCOMPEN | CLIP_A1 | SRCSHADE | DSTEN | SRCENZ | DSTENZ | DSTWRZ;
-	bool const fill = (cmd & PATDSEL) && !(cmd & SRCEN);
-	bool const copy = !(cmd & (PATDSEL | ADDDSEL)) && lfu == 12 && (cmd & SRCEN) && src->depth == dst->depth && genAlong(src);
-	bool const plain = (fill || copy) && !(cmd & tests) && !zmode && !yadd && genAlong(dst);
-	u32 const bytes = dst->bpp >> 3;
 	// The 2x picture: a pixel copied as it is (or shaded) from a source A1 walks is recorded with where
 	// A1 stood, and any other pixel the blitter writes is forgotten.
 	bool const hi = UNLIKELY(hiRec != NULL) && (dst->depth == 3 || dst->depth == 4);
+	// The plain blits, most of what programs do: a fill with the pattern data or the source data, and
+	// a copy of the source, with nothing read that isn't used, nothing that stops a pixel being written
+	// and no line steps inside a line; the source may be shaded (a copy only without the 2x picture,
+	// which records a shaded copy's pixels as the loop below does). A fill with the source data, or a
+	// shaded blit, is done so only in rows of PLAIN_ROW pixels or more: programs draw lines with short
+	// ones, which the loop below does sooner than this can be set up. When the pixels of a line are a row
+	// in the RAM for both generators they are done in a loop that does only that: the same pixels
+	// written in the same order, the shading stepped and the time counted where the loop below would,
+	// the pointers left where it would leave them.
+	bool const fill = (cmd & PATDSEL) && !(cmd & SRCEN);
+	bool const fillSource = !(cmd & (PATDSEL | ADDDSEL | SRCEN)) && lfu == 12;
+	bool const copy = !(cmd & (PATDSEL | ADDDSEL)) && lfu == 12 && (cmd & SRCEN) && src->depth == dst->depth && genAlong(src);
+	bool const shaded = (cmd & SRCSHADE) && (fillSource || (copy && !hi));
+	u32 const tests = BCOMPEN | DCOMPEN | CLIP_A1 | DSTEN | SRCENZ | DSTENZ | DSTWRZ | (shaded ? 0 : SRCSHADE);
+	bool const plain = (fill || fillSource || copy) && !(cmd & tests) && !zmode && !yadd && genAlong(dst);
+	u32 const plainFrom = fillSource || shaded ? PLAIN_ROW : 1;
+	u32 const bytes = dst->bpp >> 3;
 	u32 hiTex = 0;
 	if (hi && src == &a1 && (cmd & SRCEN) && !(cmd & (PATDSEL | ADDDSEL)) && lfu == 12 && a1.depth == dst->depth) {
 		struct HiTex const t = { a1.base, B.reg[A1_FLAGS] & 0x7e3f, (u32) B.patd & dmask, !!(cmd & BCOMPEN),
@@ -457,7 +467,7 @@ static inline ALWAYS_INLINE void blitAs(int who, u32 const cmd) {
 			count = phrase ? perPhrase - ((u32) (dst->x >> 16) & (perPhrase - 1)) : 1;
 		}
 		ticks += 4;
-		if (plain) {
+		if (plain && count >= plainFrom) {
 			u32 const n = count < budget ? count : (u32) budget;
 			u32 dbit, sbit = 0;
 			i32 const to = genRow(dst, n, &dbit), from = copy ? genRow(src, n, &sbit) : 0;
@@ -476,7 +486,10 @@ static inline ALWAYS_INLINE void blitAs(int who, u32 const cmd) {
 							sp += sskip;
 						}
 					} else {
-						v = (u32) (B.patd >> (phrase ? 64 - dst->bpp * (dx + 1) : 0)) & dmask;
+						v = (u32) ((fill ? B.patd : B.srcd) >> (phrase ? 64 - dst->bpp * (dx + 1) : 0)) & dmask;
+					}
+					if (shaded) {
+						v = ((v & ~0xffu) | saturate((i32) (v & 0xff) + shade, 0xff)) & dmask;
 					}
 					ramPixelWrite(&jag.ram[dp + (dbit >> 3)], bytes, v);
 					dbit += dst->bpp;
@@ -657,6 +670,7 @@ static void blit(int who) {
 		blitAs(who, rest | 12 << 21 | 4 << 18 | GOURZ | DSTWRZ | DSTENZ | DSTEN | SRCEN);
 		break;
 	case PATDSEL | GOURD: blitAs(who, rest | PATDSEL | GOURD); break;
+	case PATDSEL: blitAs(who, rest | PATDSEL); break;
 	default: blitAs(who, cmd); break;
 	}
 }

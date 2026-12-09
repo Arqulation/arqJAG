@@ -100,6 +100,16 @@ work.
   nothing else. Then the recompiler's blocks were linked and waits looked for only at loop heads
   (below): every one of the eight is faster on the Cortex-A55, from under 1% to 32% (that cartridge from
   150 to 198 frames a second, another 22%, another 14%), with nothing it does changed.
+  After those, with every picture and sound as it was: a line whose columns are each a whole number
+  of the buffer's pixels converts CRY four pixels at a time, none waiting on the one before (the
+  same-as-before check was a chain of dependent loads and mispredicted branches on an in-order
+  core); an unscaled bitmap of 1, 2, 4 or 8 bits a pixel, neither added nor reflected, goes
+  through the palette in a loop of its own; the 68000 reads the cartridge directly instead of
+  through the bus's dispatch; and the blitter's row loop also takes fills from the source data
+  register, shaded copies (only without the 2x picture, which notes shaded pixels apart) and
+  shaded fills, with the pattern fill compiled apart (in the general copy its new choices cost
+  every pixel of one cartridge's 97 million-pixel pattern fills). On the Cortex-A55 all eight are
+  faster: 2 to 8%, and one 21% (160 to 193 frames a second).
 - **Recompiler:** registers are kept in memory and each block ends at a jump. Blocks are set aside
   dormant with the words they were made from and revived when those words come back, as arqGBA's
   recompiler does. Compiled code is entered once a turn, as arqGBA's is, and goes from block to block
@@ -117,12 +127,12 @@ work.
   it, was slower (it was rarely the same wait), and so was going round twice to let the loop settle
   first. Compiled code is not used while an interrupt waits on a multiply-and-accumulate run or while
   single stepping.
-- **Blitter fast paths.** A fill with the pattern and a copy with nothing to test go along a row in
-  a loop of their own. Everything else (lines drawn with the increment, Z-buffered spans, shaded
+- **Blitter fast paths.** A fill with the pattern or the source data, and a copy with nothing to
+  test (shaded or not), go along a row in a loop of their own. Everything else (lines drawn with the increment, Z-buffered spans, shaded
   or compared copies) goes a pixel at a time through the full loop, which has a compiled copy of
   its own for each of the seven commands programs use most there.
-- **Line output:** each line's buffer is filled and converted whether or not it changed (a CRY
-  pixel the same as the one before it is not converted again).
+- **Line output:** each line's buffer is filled and converted whether or not it changed (CRY four
+  pixels at a time when each column is a whole number of buffer pixels).
 - **Run-ahead and rewind.** A state is 2.1 MB and saves or loads in under 0.1 ms on the mini PC, so
   one frame of run-ahead costs what the extra frame does: about twice a frame's time. On the RG353M
   that halves Fast's 80 to 158 frames a second, below full speed for the slowest cartridges. (A
