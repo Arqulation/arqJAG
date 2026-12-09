@@ -772,6 +772,64 @@ static void RISC_NAME(LoopRest)(u8 rest) {
 	RISC_NAME(LoopAt) = 0;
 }
 
+// A wait found is carried on into the turns after it. When it is found, with a whole round to go
+// before the turn ends, that round is run by the interpreter with every place it reads noted (only
+// RAM: see Note), and if it comes back as it was the wait is kept: its round, and at the end of the
+// turn the processor as it stands. The next turn begins where that one ended; if the processor is
+// still as it was, its code unchanged and every place the round reads holding what it did, the wait
+// goes round the same way: the clock is moved on by whole rounds before the turn is run as usual, and
+// the turn ends where running every round would have ended it. One turn that isn't so drops it.
+static u64 RISC_NAME(WaitRound);       // the wait kept, or 0
+static bool RISC_NAME(WaitPassed);     // it was gone on with in this turn
+static struct Risc RISC_NAME(WaitEnd);  // the processor when the last turn ended
+
+// Runs the round of the wait just found (at its start, a whole round before until) in the interpreter,
+// noting what it reads. true: it came back as it was (and NoteFailed says whether what it read was all
+// noted).
+static NOINLINE bool RISC_NAME(WaitNote)(u64 round) {
+	size_t const compared = offsetof(struct Risc, clock);
+	u64 const end = CHIP.clock + round;
+	u32 const at = CHIP.pc;
+	RISC_NAME(WaitReads) = 0;
+	RISC_NAME(NoteFailed) = false;
+	RISC_NAME(Noting) = true;
+	for (unsigned steps = 0; CHIP.clock < end && steps < 4 * JIT_MAX * LOOP_MOST; steps++) {
+		RISC_NAME(Step)();
+	}
+	RISC_NAME(Noting) = false;
+	return CHIP.clock == end && CHIP.pc == at && !memcmp(&CHIP, &RISC_NAME(LoopSeen), compared);
+}
+
+// A turn begun: the wait kept gone on with, if nothing it depends on has changed.
+static void RISC_NAME(WaitTurn)(u64 until) {
+	size_t const compared = offsetof(struct Risc, clock);
+	u64 const round = RISC_NAME(WaitRound);
+	RISC_NAME(WaitPassed) = false;
+	RISC_NAME(WaitRound) = 0;
+	if (!round || RISC_MODE != MODE_FAST || RISC_NAME(JitDirty) || RISC_NAME(JitOff) || CHIP.clock >= until ||
+		memcmp(&CHIP, &RISC_NAME(WaitEnd), compared)) {
+		return;
+	}
+	for (u32 i = 0; i < RISC_NAME(WaitReads); i++) {
+		const struct RISC_NAME(WaitRead)* r = &RISC_NAME(WaitRead)[i];
+		if (RISC_NAME(ReadAgain)(r->at, r->size) != r->value) {
+			return;
+		}
+	}
+	CHIP.clock += (until - 1 - CHIP.clock) / round * round;
+	RISC_NAME(WaitRound) = round;
+	RISC_NAME(WaitPassed) = true;
+}
+
+// A turn over: the processor kept as it stands if the wait was gone on with, else the wait dropped.
+static void RISC_NAME(WaitTurnEnd)(void) {
+	if (RISC_NAME(WaitPassed) && RISC_NAME(WaitRound)) {
+		memcpy(&RISC_NAME(WaitEnd), &CHIP, offsetof(struct Risc, clock));
+	} else {
+		RISC_NAME(WaitRound) = 0;
+	}
+}
+
 // Runs a block that stores nothing, then looks at whether the processor is going round a wait.
 static NOINLINE void RISC_NAME(JitRunPure)(const struct RISC_NAME(JitBlock)* b, u64 until) {
 	size_t const compared = offsetof(struct Risc, clock);
@@ -793,10 +851,17 @@ static NOINLINE void RISC_NAME(JitRunPure)(const struct RISC_NAME(JitBlock)* b, 
 		RISC_NAME(LoopAt) = 0;
 	} else if (start && CHIP.pc == start) {
 		if (!memcmp(&CHIP, &RISC_NAME(LoopSeen), compared)) {
-			// The rounds that end before until; the last is run, as it may stop part way.
+			// The rounds that end before until; the last is run, as it may stop part way. The first of
+			// them is run by the interpreter, noting what it reads, so the wait can be kept.
 			u64 const round = CHIP.clock - RISC_NAME(LoopClock);
-			if (round && CHIP.clock < until) {
-				CHIP.clock += (until - 1 - CHIP.clock) / round * round;
+			if (round && CHIP.clock + round < until) {
+				if (RISC_NAME(WaitNote)(round)) {
+					CHIP.clock += (until - 1 - CHIP.clock) / round * round;
+					if (!RISC_NAME(NoteFailed)) {
+						RISC_NAME(WaitRound) = round;
+						RISC_NAME(WaitPassed) = true;
+					}
+				}
 			}
 			RISC_NAME(LoopClock) = CHIP.clock;
 			RISC_NAME(LoopBlocks) = 0;

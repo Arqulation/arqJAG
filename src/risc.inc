@@ -53,6 +53,18 @@ static u32 RISC_NAME(Exit);
 // Set by a load from anywhere but RAM (the main RAM or the chip's own): what it reads may change with
 // time or be changed by the reading.
 static u32 RISC_NAME(Outside);
+#if RISC_HAS_JIT
+// While a wait's round is run by the interpreter to be noted (riscjit.inc, WaitNote): every place in
+// RAM it loads from, with the size and what it held. A load from anywhere else, a matrix multiply
+// (which reads the RAM itself) or more than WAIT_READS places, and the round can't be noted.
+enum { WAIT_READS = 16 };
+struct RISC_NAME(WaitRead) {
+	u32 at, size, value;
+};
+static bool RISC_NAME(Noting), RISC_NAME(NoteFailed);
+static u32 RISC_NAME(WaitReads);
+static struct RISC_NAME(WaitRead) RISC_NAME(WaitRead)[WAIT_READS];
+#endif
 
 // ---- Registers
 
@@ -226,12 +238,42 @@ static NOINLINE void RISC_NAME(StoreOut)(u32 a, u32 v, u32 size) {
 	}
 }
 
-// size: 0 a byte, 1 a word, 2 a long. In the chip's own space every access is a long.
-static inline u32 RISC_NAME(Load)(u32 a, u32 size) {
-	if (LIKELY(RISC_NAME(InRam)(a))) {
+#if RISC_HAS_JIT
+// What a load from RAM reads now, without its time: the main RAM's or the chip's own.
+static u32 RISC_NAME(ReadAgain)(u32 a, u32 size) {
+	if (RISC_NAME(InRam)(a)) {
 		return RISC_RAM[RAM_INDEX(a)];
 	}
-	return RISC_NAME(LoadOut)(a, size);
+	return size == 0 ? RISC_EXT_READ8(a) : size == 1 ? RISC_EXT_READ16(a) : RISC_EXT_READ32(a & ~3u);
+}
+
+static NOINLINE void RISC_NAME(Note)(u32 a, u32 size, u32 v) {
+	if (!RISC_NAME(InRam)(a) && a >= 0x800000) {
+		RISC_NAME(NoteFailed) = true;
+		return;
+	}
+	for (u32 i = 0; i < RISC_NAME(WaitReads); i++) {
+		if (RISC_NAME(WaitRead)[i].at == a && RISC_NAME(WaitRead)[i].size == size) {
+			return;
+		}
+	}
+	if (RISC_NAME(WaitReads) == WAIT_READS) {
+		RISC_NAME(NoteFailed) = true;
+		return;
+	}
+	RISC_NAME(WaitRead)[RISC_NAME(WaitReads)++] = (struct RISC_NAME(WaitRead)) { a, size, v };
+}
+#endif
+
+// size: 0 a byte, 1 a word, 2 a long. In the chip's own space every access is a long.
+static inline u32 RISC_NAME(Load)(u32 a, u32 size) {
+	u32 const v = LIKELY(RISC_NAME(InRam)(a)) ? RISC_RAM[RAM_INDEX(a)] : RISC_NAME(LoadOut)(a, size);
+#if RISC_HAS_JIT
+	if (UNLIKELY(RISC_NAME(Noting))) {
+		RISC_NAME(Note)(a, size, v);
+	}
+#endif
+	return v;
 }
 
 static inline void RISC_NAME(Store)(u32 a, u32 v, u32 size) {
@@ -311,6 +353,9 @@ static void RISC_NAME(Mmult)(u32 op) {
 		u32 const packed = CHIP.r[32 + ((from + (i >> 1)) & 31)];
 		i16 const a = (i16) (i & 1 ? packed >> 16 : packed);
 		i16 const b = (i16) RISC_RAM[address >> 2 & 0x3ff];
+#if RISC_HAS_JIT
+		RISC_NAME(NoteFailed) |= RISC_NAME(Noting);
+#endif
 		sum += (i32) a * b;
 		address = (address + (CHIP.mtxc & 0x10 ? 4 * count : 4)) & 0xffc;
 	}
@@ -787,11 +832,12 @@ static inline bool RISC_NAME(Running)(void) {
 void RISC_NAME(Run)(u64 until) {
 #if RISC_HAS_JIT
 	RISC_NAME(LoopAt) = 0;  // a wait is looked for only within one turn: between turns the others run
+	RISC_NAME(WaitTurn)(until);
 #endif
 	while (CHIP.clock < until) {
 		if (!RISC_NAME(Running)()) {
 			CHIP.clock = until;
-			return;
+			break;
 		}
 		RISC_NAME(TakeInterrupt)();
 #if RISC_HAS_JIT
@@ -811,12 +857,16 @@ void RISC_NAME(Run)(u64 until) {
 			CHIP.stepOnce = 0;
 		}
 	}
+#if RISC_HAS_JIT
+	RISC_NAME(WaitTurnEnd)();
+#endif
 }
 
 // Compiled code dropped (a state loaded: the RAM isn't what it was made from).
 void RISC_NAME(Flush)(void) {
 #if RISC_HAS_JIT
 	RISC_NAME(JitDirty) = true;
+	RISC_NAME(WaitRound) = 0;
 #endif
 }
 
@@ -824,5 +874,6 @@ void RISC_NAME(Power)(void) {
 	memset(&CHIP, 0, sizeof(CHIP));
 #if RISC_HAS_JIT
 	RISC_NAME(JitDirty) = true;
+	RISC_NAME(WaitRound) = 0;
 #endif
 }
