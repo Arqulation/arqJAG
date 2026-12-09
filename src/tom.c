@@ -309,14 +309,21 @@ static inline const struct HiRec* hiLive(u32 a, u32 depth) {
 	return r->tag == v ? r : NULL;
 }
 
-// How far a neighbour's place in its source is from p's, if it was drawn from the same picture.
-static inline bool hiStep(const struct HiRec* p, const struct HiRec* n, i32* u, i32* v) {
-	if (!p || !n || !blitHiSameSource(p->tex, n->tex)) {
-		return false;
+// The step from one pixel's place in its source to another's, when both have records and were drawn
+// from the same picture.
+struct HiStep {
+	bool ok;
+	i32 u, v;
+};
+
+static inline struct HiStep hiStep(const struct HiRec* p, const struct HiRec* n) {
+	struct HiStep s = { false, 0, 0 };
+	if (p && n && (p->tex == n->tex || blitHiSameSource(p->tex, n->tex))) {
+		s.ok = true;
+		s.u = (i32) ((u32) n->u - (u32) p->u);
+		s.v = (i32) ((u32) n->v - (u32) p->v);
 	}
-	*u = (i32) ((u32) n->u - (u32) p->u);
-	*v = (i32) ((u32) n->v - (u32) p->v);
-	return true;
+	return s;
 }
 
 static inline bool hiAlike(i32 a, i32 b) {
@@ -324,19 +331,17 @@ static inline bool hiAlike(i32 a, i32 b) {
 	return a - b <= tolerance && b - a <= tolerance;
 }
 
-// The step from p's place in its source to its neighbour n's, if n was drawn from the same picture
-// near it, and the step is like the one from the pixel before p to p, or from n to the one after n:
-// along a surface the steps change slowly. A step of more than 16 texels, or one unlike those beside
-// it, is a jump: a picture that repeats (a tiled floor) is drawn in pieces that end where it would
-// wrap round, and two surfaces may meet that share a picture.
-static inline bool hiNear(const struct HiRec* p, const struct HiRec* n, const struct HiRec* after, const struct HiRec* before, i32* u,
-	i32* v) {
-	i32 u2, v2;
-	if (!hiStep(p, n, u, v) || *u > 0x100000 || *u < -0x100000 || *v > 0x100000 || *v < -0x100000) {
+// Whether the step s from a pixel to its neighbour is one to sample along: the neighbour was drawn
+// from the same picture near it, and the step is like the one from the neighbour to the pixel after
+// it, or from the pixel before to this one: along a surface the steps change slowly. A step of more
+// than 16 texels, or one unlike those beside it, is a jump: a picture that repeats (a tiled floor) is
+// drawn in pieces that end where it would wrap round, and two surfaces may meet that share a picture.
+static inline bool hiNear(struct HiStep s, struct HiStep after, struct HiStep before) {
+	if (!s.ok || s.u > 0x100000 || s.u < -0x100000 || s.v > 0x100000 || s.v < -0x100000) {
 		return false;
 	}
-	return (hiStep(n, after, &u2, &v2) && hiAlike(*u, u2) && hiAlike(*v, v2)) ||
-		(hiStep(before, p, &u2, &v2) && hiAlike(*u, u2) && hiAlike(*v, v2));
+	return (after.ok && hiAlike(s.u, after.u) && hiAlike(s.v, after.v)) ||
+		(before.ok && hiAlike(s.u, before.u) && hiAlike(s.v, before.v));
 }
 
 static inline i64 hiLength(i64 u, i64 v) {
@@ -345,11 +350,26 @@ static inline i64 hiLength(i64 u, i64 v) {
 	return u > v ? u : v;
 }
 
-// A step along one way across the picture for hiQuarters' test: to the neighbour ahead, or else from
-// the one behind.
-static inline bool hiWay(const struct HiRec* p, const struct HiRec* ahead, const struct HiRec* behind, i32* u, i32* v) {
-	return hiStep(p, ahead, u, v) || hiStep(behind, p, u, v);
+// Whether a step (u, v) one way across the picture is kept, tested against the step the other way:
+// to the neighbour ahead that way, or else from the one behind.
+static inline bool hiAcross(i32 u, i32 v, struct HiStep ahead, struct HiStep behind) {
+	struct HiStep const o = ahead.ok ? ahead : behind;
+	if (!o.ok) {
+		return true;
+	}
+	i64 const cross = (i64) u * o.v - (i64) v * o.u, h = hiLength(u, v), w = hiLength(o.u, o.v);
+	return (cross < 0 ? -cross : cross) >= h * w / 4 || h <= w;
 }
+
+// What hiQuarters looked up for the pixel before, along a line of an object: the records at it and
+// the two after it, and the steps between them. The next pixel's left, own and right records are
+// among them, so it looks up only its far right one and those above and below.
+struct HiWalk {
+	bool valid;
+	u32 at, right, right2;
+	const struct HiRec *p, *r, *r2;
+	struct HiStep toRight, toRight2;
+};
 
 // A pixel's four quarters at 2x, q[0] and q[1] the upper left and right, q[2] and q[3] the lower,
 // for the pixel at a (value, as the console has it), pixel k of the phrase at pa in an object whose
@@ -357,38 +377,51 @@ static inline bool hiWay(const struct HiRec* p, const struct HiRec* ahead, const
 // it walked is sampled half way to its neighbour on the right and to the one below (hiNear); any
 // other is as it is, and so is the upper left quarter, the console's own pixel. Nothing is sampled
 // beyond a pixel's neighbours, where the picture may have wrapped round. Returns whether the pixel
-// had a record.
+// had a record. w carries lookups from one pixel to the next along the line (start it not valid).
 //
 // Across a surface and down it the places in a picture move in different directions. Where they move
 // the same way, the picture is kept as a strip (a sprite stored a column after another, addressed
 // as one long row): of the two steps only the shorter goes to a neighbouring texel, and the longer
 // jumps to another column of the strip.
-static bool hiQuarters(u32 value, u32 depth, u32 a, u32 pa, u32 k, u32 perPhrase, u32 bytes, u32 pitch, u32 next, u32 q[4]) {
+static NOINLINE bool hiQuarters(u32 value, u32 depth, u32 a, u32 pa, u32 k, u32 perPhrase, u32 bytes, u32 pitch, u32 next, u32 q[4],
+	struct HiWalk* w) {
 	q[0] = q[1] = q[2] = q[3] = value;
-	const struct HiRec* p = hiLive(a, depth);
-	if (!p) {
-		return false;
-	}
 	u32 const over = pitch * 8;
 	u32 const right = k + 1 < perPhrase ? a + bytes : pa + over;
 	u32 const right2 = k + 2 < perPhrase ? a + 2 * bytes : pa + over + (k + 2 - perPhrase) * bytes;
 	u32 const left = k ? a - bytes : pa - over + 8 - bytes;
-	const struct HiRec* const r = hiLive(right, depth);
-	const struct HiRec* const l = hiLive(left, depth);
+	const struct HiRec *p, *r, *l;
+	struct HiStep toRight, fromLeft;
+	if (w->valid && w->right == a && w->at == left && w->right2 == right) {
+		p = w->r;
+		r = w->r2;
+		l = w->p;
+		toRight = w->toRight2;
+		fromLeft = w->toRight;
+	} else {
+		p = hiLive(a, depth);
+		if (!p) {
+			w->valid = false;
+			return false;
+		}
+		r = hiLive(right, depth);
+		l = hiLive(left, depth);
+		toRight = hiStep(p, r);
+		fromLeft = hiStep(l, p);
+	}
+	if (!p) {
+		w->valid = false;
+		return false;
+	}
+	const struct HiRec* const r2 = hiLive(right2, depth);
+	struct HiStep const toRight2 = hiStep(r, r2);
+	*w = (struct HiWalk) { true, a, right, right2, p, r, r2, toRight, toRight2 };
 	const struct HiRec* const b = hiLive(a + next, depth);
-	const struct HiRec* const t = hiLive(a - next, depth);
-	i32 hu = 0, hv = 0, wu = 0, wv = 0, tu, tv;
-	bool across = hiNear(p, r, hiLive(right2, depth), l, &hu, &hv);
-	bool down = hiNear(p, b, hiLive(a + 2 * next, depth), t, &wu, &wv);
+	struct HiStep const down1 = hiStep(p, b), down2 = hiStep(b, hiLive(a + 2 * next, depth)), fromAbove = hiStep(hiLive(a - next, depth), p);
 	// Each step taken is tested against the other way's, whether or not that one is taken.
-	if (across && hiWay(p, b, t, &tu, &tv)) {
-		i64 const cross = (i64) hu * tv - (i64) hv * tu, h = hiLength(hu, hv), w = hiLength(tu, tv);
-		across = (cross < 0 ? -cross : cross) >= h * w / 4 || h <= w;
-	}
-	if (down && hiWay(p, r, l, &tu, &tv)) {
-		i64 const cross = (i64) wu * tv - (i64) wv * tu, w = hiLength(wu, wv), h = hiLength(tu, tv);
-		down = (cross < 0 ? -cross : cross) >= h * w / 4 || w <= h;
-	}
+	bool const across = hiNear(toRight, toRight2, fromLeft) && hiAcross(toRight.u, toRight.v, down1, fromAbove);
+	bool const down = hiNear(down1, down2, fromAbove) && hiAcross(down1.u, down1.v, toRight, fromLeft);
+	i32 const hu = toRight.u, hv = toRight.v, wu = down1.u, wv = down1.v;
 	if (across) {
 		q[1] = blitHiTexel(p->tex, p->u + hu / 2, p->v + hv / 2, value);
 	}
@@ -460,6 +493,7 @@ static void opBitmapHi(u64 p1, const u32 data[2], const u32 sub[2], u32 next, u3
 		// Mirrored, the first pixel's first half is the right one of the two it becomes.
 		i32 x = 2 * x0 + (reflect ? 1 : 0);
 		u32 remainder = 0x20, skip = (u32) (p1 >> 49 & 0x3f) >> depth, at = data[pass];
+		struct HiWalk walk = { .valid = false };
 		for (u32 i = 0; i < iwidth; i++) {
 			if (step > 0 ? x >= limit : x < 0) {
 				break;
@@ -476,7 +510,7 @@ static void opBitmapHi(u64 p1, const u32 data[2], const u32 sub[2], u32 next, u3
 				u32 const pix = (u32) (phrase >> (64 - bpp * (k + 1)) & mask);
 				u32 q[4];
 				if (sampled) {
-					found |= hiQuarters(pix, depth, pa + k * bytes, pa, k, perPhrase, bytes, pitch, next, q);
+					found |= hiQuarters(pix, depth, pa + k * bytes, pa, k, perPhrase, bytes, pitch, next, q, &walk);
 				} else {
 					q[0] = q[1] = q[2] = q[3] = pix;
 				}
