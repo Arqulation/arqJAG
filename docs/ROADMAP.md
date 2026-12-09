@@ -89,16 +89,17 @@ work.
   core) the last of these made four of the eight 10 to 20% faster in Fast, and on a Retroid Pocket
   Nova's Cortex-A510 the first two made one 26% faster and another 9%. The README's table is from
   before them.
-- **Recompiler:** registers are kept in memory and each block ends at a jump; keeping the busiest
-  in host registers and chaining blocks are the first two gains. Blocks are set aside dormant with
-  the words they were made from and revived when those words come back, as arqGBA's recompiler does.
-  arqGBA's recompiler, the model for this one, enters compiled code once, links blocks and keeps
-  every guest register in a host register; a RISC processor has 32 registers in each of two banks,
-  more than the host has to spare, so which to keep there is a choice arqGBA doesn't make. Going on from a block's end to
-  the next block's own entry (one shared piece of code making JitRun's tests) was tried and was no
-  faster on the RK3566 than going back to JitRun, since each block saves and restores its frame:
-  chaining needs blocks joined inside one frame. Compiled code is not used while an interrupt
-  waits on a multiply-and-accumulate run or while single stepping.
+- **Recompiler:** registers are kept in memory and each block ends at a jump. Blocks are set aside
+  dormant with the words they were made from and revived when those words come back, as arqGBA's
+  recompiler does. arqGBA's way in once with linked blocks, each block's most used registers in host
+  registers, and flags left unstored where they are set again before anything sees them were all
+  built and tried: the pictures and the fuzz test were unchanged, but on a Cortex-A55 core none was
+  faster beyond noise (-3.6% to +2.6% across eight cartridges). Most blocks end in the wait search
+  (a block with no stores is run from Run so a wait can be passed over) or at a register jump, which
+  can't be linked, and blocks are too short for the loads and stores saved to outweigh those added.
+  About 30% of the time is in compiled code; the rest is mostly Run going from block to block and
+  turn to turn, which is where a gain is left. Compiled code is not used while an interrupt waits on
+  a multiply-and-accumulate run or while single stepping.
 - **Blitter fast paths.** A fill with the pattern and a copy with nothing to test go along a row in
   a loop of their own. Everything else (lines drawn with the increment, Z-buffered spans, shaded
   or compared copies) goes a pixel at a time through the full loop, which has a compiled copy of
