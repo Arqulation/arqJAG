@@ -121,6 +121,10 @@ work.
   processor from outside it (its bus reads and writes, interrupts), the only way it can change between
   its turns, instead of by comparing and copying the whole processor every turn: five of the eight 3.5
   to 5.7% faster on the Cortex-A55, the rest unchanged.
+  A scaled bitmap's pixel, written as it is, has its colour found once for all the line buffer's
+  pixels it covers (the slowest of the eight 1.3% faster). Converting CRY sixteen pixels at a time with
+  NEON table lookups was slower on the Cortex-A55 (the three tables need more vector registers than it
+  has), as was skipping a RISC processor's turn when the 68000 brings it to a time it has reached.
 - **Recompiler:** registers are kept in memory and each block ends at a jump. Blocks are set aside
   dormant with the words they were made from and revived when those words come back, as arqGBA's
   recompiler does. Compiled code is entered once a turn, as arqGBA's is, and goes from block to block

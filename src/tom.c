@@ -286,6 +286,23 @@ static u32 opBitmap(u64 p1, u32 data, u32 hscale) {
 		fetched++;
 		for (u32 k = skip; k < perPhrase; k++) {
 			u32 const pix = (u32) (phrase >> (64 - bpp * (k + 1)) & mask);
+			if (depth < 5 && !rmw) {
+				// Written as it is: its colour found once, and put in each of the buffer's pixels it
+				// covers.
+				u32 const n = remainder >> 5;
+				if (n && !(trans && !pix)) {
+					u16 const colour = depth < 4 ? T.clut[base | pix] : (u16) pix;
+					for (u32 j = 0; j < n; j++, x += step) {
+						if (x >= 0 && x < limit) {
+							buffer[x] = colour;
+						}
+					}
+				} else {
+					x += step * (i32) n;
+				}
+				remainder = (remainder & 0x1f) + hscale;
+				continue;
+			}
 			for (; remainder >= 0x20; remainder -= 0x20, x += step) {
 				if (x < 0 || x >= limit || (trans && !pix)) {
 					continue;
