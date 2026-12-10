@@ -39,6 +39,11 @@ enum {
 #define ALT(n) CHIP.r[(CHIP.bank ^ 32) + (n)]
 #define RAM_INDEX(a) ((((a) - RISC_RAM_BASE) & (RISC_RAM_SIZE - 1)) >> 2)
 
+// Changes made to the processor from outside it, counted: a read or write from the bus outside (its
+// RAM's held words, its registers) or an interrupt. Between two of its turns nothing else changes it,
+// so a count that hasn't moved says it is as the last turn left it (WaitTurn).
+static u32 RISC_NAME(Touched);
+
 #if defined(RISC_JIT) && (defined(__aarch64__) || defined(__x86_64__))
 #define RISC_HAS_JIT 1
 // Which longs of the RAM compiled code was made from: a write to one drops all the code.
@@ -198,6 +203,7 @@ void RISC_NAME(Interrupt)(u32 n) {
 	if (!CHIP.go) {
 		return;
 	}
+	RISC_NAME(Touched)++;
 	CHIP.latch |= 1u << n;
 	// Compiled code stops after the store that brought this about, as the interpreter would look.
 	RISC_NAME(Exit) = 1;

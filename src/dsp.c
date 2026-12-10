@@ -64,6 +64,7 @@ static void dspCpuInt(void) {
 #include "risc.inc"
 
 u16 dspBusRead16(u32 a) {
+	dspTouched++;
 	if (a >= 0xf1b000 && a < 0xf1d000) {
 		return dspRamBusRead16(a);
 	}
@@ -74,6 +75,7 @@ u16 dspBusRead16(u32 a) {
 // A register written a word at a time takes effect when its low word is written, and so does a long
 // of the RAM (RamBusWrite16).
 void dspBusWrite16(u32 a, u16 v, u16 mask) {
+	dspTouched++;
 	u32 const shift = a & 2 ? 0 : 16, keep = ~((u32) mask << shift), put = (u32) (v & mask) << shift;
 	if (a >= 0xf1d000) {
 		return;

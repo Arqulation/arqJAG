@@ -919,24 +919,23 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 }
 
 // A wait found is carried on into the turns after it. When it is found, with a whole round to go
-// before the turn ends, the processor is kept as it stands at the end of the turn, with every place the
-// round read and what it held. The next turn begins where that one ended; if the processor is still as
-// it was, its code unchanged and every place the round reads holding what it did, the wait goes round
+// before the turn ends, every place the round read is kept with what it held. The next turn begins
+// where that one ended; if nothing outside has changed the processor since (Touched), its code is
+// unchanged and every place the round reads holds what it did, the wait goes round
 // the same way: the clock is moved on by whole rounds before the turn is run as usual, and the turn
 // ends where running every round would have ended it. One turn that isn't so drops it.
 static u64 RISC_NAME(WaitRound);       // the wait kept, or 0
 static bool RISC_NAME(WaitPassed);     // it was gone on with in this turn
-static struct Risc RISC_NAME(WaitEnd);  // the processor when the last turn ended
+static u32 RISC_NAME(WaitTouched);     // Touched when the last turn ended
 static struct Risc RISC_NAME(Seen);     // the processor where a probe began
 
 // A turn begun: the wait kept gone on with, if nothing it depends on has changed.
 static void RISC_NAME(WaitTurn)(u64 until) {
-	size_t const compared = offsetof(struct Risc, clock);
 	u64 const round = RISC_NAME(WaitRound);
 	RISC_NAME(WaitPassed) = false;
 	RISC_NAME(WaitRound) = 0;
 	if (!round || RISC_MODE != MODE_FAST || RISC_NAME(JitDirty) || RISC_NAME(JitOff) || CHIP.clock >= until ||
-		memcmp(&CHIP, &RISC_NAME(WaitEnd), compared)) {
+		RISC_NAME(Touched) != RISC_NAME(WaitTouched)) {
 		return;
 	}
 	for (u32 i = 0; i < RISC_NAME(WaitReads); i++) {
@@ -950,10 +949,11 @@ static void RISC_NAME(WaitTurn)(u64 until) {
 	RISC_NAME(WaitPassed) = true;
 }
 
-// A turn over: the processor kept as it stands if the wait was gone on with, else the wait dropped.
+// A turn over: where the count of outside changes stands kept if the wait was gone on with, else the
+// wait dropped.
 static void RISC_NAME(WaitTurnEnd)(void) {
 	if (RISC_NAME(WaitPassed) && RISC_NAME(WaitRound)) {
-		memcpy(&RISC_NAME(WaitEnd), &CHIP, offsetof(struct Risc, clock));
+		RISC_NAME(WaitTouched) = RISC_NAME(Touched);
 	} else {
 		RISC_NAME(WaitRound) = 0;
 	}

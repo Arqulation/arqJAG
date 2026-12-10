@@ -117,6 +117,10 @@ work.
   and command, A2's pixels a fixed step apart instead of each one's address worked out. On the
   Cortex-A55 one cartridge went from 125 to 153 frames a second (22%), another 13%, another 4%, and
   none of the eight is slower beyond noise.
+  And a wait carried into the next turn is known to be the same by a count of the changes made to the
+  processor from outside it (its bus reads and writes, interrupts), the only way it can change between
+  its turns, instead of by comparing and copying the whole processor every turn: five of the eight 3.5
+  to 5.7% faster on the Cortex-A55, the rest unchanged.
 - **Recompiler:** registers are kept in memory and each block ends at a jump. Blocks are set aside
   dormant with the words they were made from and revived when those words come back, as arqGBA's
   recompiler does. Compiled code is entered once a turn, as arqGBA's is, and goes from block to block

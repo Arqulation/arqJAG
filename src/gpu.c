@@ -61,6 +61,7 @@ static void gpuCpuInt(void) {
 #include "risc.inc"
 
 u16 gpuBusRead16(u32 a) {
+	gpuTouched++;
 	a &= ~0x8000u;
 	u32 v = 0;
 	if (a >= 0xf03000) {
@@ -76,6 +77,7 @@ u16 gpuBusRead16(u32 a) {
 // A register written a word at a time takes effect when its low word is written, and so does a long
 // of the RAM (RamBusWrite16).
 void gpuBusWrite16(u32 a, u16 v, u16 mask) {
+	gpuTouched++;
 	a &= ~0x8000u;
 	u32 const shift = a & 2 ? 0 : 16, keep = ~((u32) mask << shift), put = (u32) (v & mask) << shift;
 	if (a >= 0xf03000) {
