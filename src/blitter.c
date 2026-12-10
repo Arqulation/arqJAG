@@ -399,6 +399,43 @@ static void hiRow(bool copy, u32 dp, u32 dbit, u32 sp, u32 sbit, u32 n, u32 bpp,
 
 enum { PLAIN_ROW = 16 };
 
+// A pixel read outside the RAM, out of the loops that are rarely there.
+static NOINLINE u32 busPixel(u32 a, u32 depth) {
+	return pixelRead(a, 0, depth);
+}
+
+// A line of n pixels sampled from A1 as its increment moves it (a rotated or scaled source), written
+// to the RAM from at on, step bytes apart: the full loop's work for such a line, in the same order (a
+// source pixel read, compared, clipped, shaded and written), with what the command doesn't do there
+// left out and the depth fixed. A1 is left where the line took it.
+static inline ALWAYS_INLINE void spanRow(u32 const cmd, u32 const bytes, struct Gen* a1, u32 at, i32 step, u32 n, i32 incX, i32 incY,
+	i32 clipW, i32 clipH, i32 shade, u32 pat, u32 dmask) {
+	u32 const depth = bytes == 1 ? 3 : bytes == 2 ? 4 : 5;
+	u32 const base = a1->base, width = a1->width;
+	i32 x = a1->x, y = a1->y;
+	for (u32 k = 0; k < n; k++, at += (u32) step, x += incX, y += incY) {
+		// Where genAddress puts the pixel, its stride one phrase.
+		u32 const from = (base + ((((u32) (y >> 16)) & 0xfff) * width + ((u32) x >> 16)) * bytes) & 0xffffff;
+		u32 s = from < JAG_RAM_SIZE ? ramPixel(&jag.ram[from], bytes) : busPixel(from, depth);
+		bool inhibit = false;
+		if (cmd & DCOMPEN) {
+			inhibit = s == pat;
+		}
+		if (cmd & CLIP_A1) {
+			i32 const cx = x >> 16, cy = y >> 16;
+			inhibit |= cx < 0 || cx >= clipW || cy < 0 || cy >= clipH;
+		}
+		if (!inhibit) {
+			if (cmd & SRCSHADE) {
+				s = (s & ~0xffu) | saturate((i32) (s & 0xff) + shade, 0xff);
+			}
+			ramPixelWrite(&jag.ram[at], bytes, s & dmask);
+		}
+	}
+	a1->x = x;
+	a1->y = y;
+}
+
 // A blit with command cmd (see blit).
 static inline ALWAYS_INLINE void blitAs(int who, u32 const cmd) {
 	struct Gen a1, a2;
@@ -453,6 +490,15 @@ static inline ALWAYS_INLINE void blitAs(int who, u32 const cmd) {
 	bool const plain = (fill || fillSource || copy) && !(cmd & tests) && !zmode && !yadd && genAlong(dst);
 	u32 const plainFrom = fillSource || shaded ? PLAIN_ROW : 1;
 	u32 const bytes = dst->bpp >> 3;
+	// The sampled lines: a copy into A2 of pixels A1's increment picks (rotated or scaled), compared
+	// with the pattern, clipped or shaded or none, with nothing else read and nothing written but the
+	// pixel; A2 a row of the RAM, or a column of it where Y moves a line with each pixel. Without the 2x
+	// picture, which records each such pixel (hiNote). Lines whose pixels all fit in the RAM are done by
+	// spanRow.
+	bool const spanCmd = (cmd & SRCEN) && (cmd & DSTA2) && lfu == 12
+		&& !(cmd & (PATDSEL | ADDDSEL | DSTEN | SRCENZ | DSTENZ | DSTWRZ | BCOMPEN | BKGWREN | CMPDST | GOURD));
+	bool const span = spanCmd && !hi && !zmode && a1.xadd == 3 && a1.stride == 1 && a2.stride == 1 && !a2.masked
+		&& a1.depth == a2.depth && a2.depth >= 3 && ((a2.xadd == 1 && !a2.xsub && !yadd) || (a2.xadd == 2 && yadd));
 	u32 hiTex = 0;
 	if (hi && src == &a1 && (cmd & SRCEN) && !(cmd & (PATDSEL | ADDDSEL)) && lfu == 12 && a1.depth == dst->depth) {
 		struct HiTex const t = { a1.base, B.reg[A1_FLAGS] & 0x7e3f, (u32) B.patd & dmask, !!(cmd & BCOMPEN),
@@ -475,7 +521,51 @@ static inline ALWAYS_INLINE void blitAs(int who, u32 const cmd) {
 				u32 dp = (u32) to, sp = (u32) from;
 				u32 const dbit0 = dbit, sbit0 = sbit;
 				u32 const x = (u32) dst->x >> 16, dskip = 8 * dst->stride, sskip = 8 * src->stride;
-				for (u32 k = 0; k < n; k++) {
+				// Where the pixels are bytes one after another (one phrase after the next) and the
+				// pixel written doesn't change along the row (a fill not shaded line by line by the
+				// intensity, or a copy not shaded, of pixels that don't run into the source before it
+				// is read), the row is written whole and the steps counted for it.
+				u32 const len = n * bytes, at = (u32) to + (dbit >> 3), sat = (u32) from + (sbit >> 3);
+				bool const rowFill = !copy && !(laneCmd & GOURD) && dst->stride == 1;
+				bool const rowCopy = copy && !shaded && dst->stride == 1 && src->stride == 1 && (at <= sat || sat + len <= at);
+				if (rowFill || rowCopy) {
+					if (rowFill) {
+						// The phrase as it is written from the row's first pixel on.
+						u64 const p = fill ? B.patd : B.srcd;
+						u64 r = 0;
+						for (u32 i = 0; i < perPhrase; i++) {
+							u32 const dx = (x + i) & (perPhrase - 1);
+							u32 v = (u32) (p >> (phrase ? 64 - dst->bpp * (dx + 1) : 0)) & dmask;
+							if (shaded) {
+								v = ((v & ~0xffu) | saturate((i32) (v & 0xff) + shade, 0xff)) & dmask;
+							}
+							r |= (u64) v << (64 - dst->bpp * (i + 1));
+						}
+						u8 row[8];
+						for (u32 i = 0; i < 8; i++) {
+							row[i] = (u8) (r >> (56 - 8 * i));
+						}
+						u8* const into = &jag.ram[at];
+						u32 j = 0;
+						for (; j + 8 <= len; j += 8) {
+							memcpy(into + j, row, 8);
+						}
+						for (; j < len; j++) {
+							into[j] = row[j & 7];
+						}
+					} else {
+						memmove(&jag.ram[at], &jag.ram[sat], len);
+					}
+					// A step at each phrase's last pixel and at the line's last.
+					u32 const ends = phrase ? ((x & (perPhrase - 1)) + n) / perPhrase + (n == count && ((x + n) & (perPhrase - 1)) != 0) : n;
+					if (laneCmd & GOURD) {
+						for (u32 e = 0; e < ends; e++) {
+							stepLanes(laneCmd);
+						}
+					}
+					zSteps += laterZ * ends;
+					ticks += (u64) cycle * ends;
+				} else for (u32 k = 0; k < n; k++) {
 					u32 const dx = (x + k) & (perPhrase - 1);
 					u32 v;
 					if (copy) {
@@ -516,6 +606,36 @@ static inline ALWAYS_INLINE void blitAs(int who, u32 const cmd) {
 				if (hi) {
 					hiRow(copy, (u32) to, dbit0, (u32) from, sbit0, n, dst->bpp, dskip, sskip);
 				}
+				count -= n;
+				budget -= n;
+			}
+		}
+		if (span && count) {
+			u32 const n = count < budget ? count : (u32) budget;
+			// A2's pixels: along its row, or down (or up) its column.
+			bool const down = a2.xadd == 2;
+			i32 const y0 = a2.y >> 16, yn = down ? (a2.ysub ? y0 - (i32) (n - 1) : y0 + (i32) (n - 1)) : y0;
+			u32 const x0 = (u32) a2.x >> 16;
+			u64 const first = a2.base + (u64) (((u32) y0 & 0xfff) * a2.width + x0) * bytes;
+			u64 const last = down ? a2.base + (u64) (((u32) yn & 0xfff) * a2.width + x0) * bytes : first + (u64) (n - 1) * bytes;
+			i32 const step = down ? (a2.ysub ? -1 : 1) * (i32) (a2.width * bytes) : (i32) bytes;
+			bool const fits = down ? y0 >= 0 && yn >= 0 && y0 <= 0xfff && yn <= 0xfff : x0 + n <= 0x10000;
+			if (fits && (first > last ? first : last) + bytes <= JAG_RAM_SIZE) {
+				u32 const pat0 = (u32) B.patd & dmask;
+				switch (bytes) {
+				case 1: spanRow(cmd, 1, &a1, (u32) first, step, n, incX, incY, clipW, clipH, shade, pat0, dmask); break;
+				case 2: spanRow(cmd, 2, &a1, (u32) first, step, n, incX, incY, clipW, clipH, shade, pat0, dmask); break;
+				default: spanRow(cmd, 4, &a1, (u32) first, step, n, incX, incY, clipW, clipH, shade, pat0, dmask); break;
+				}
+				// A2 moved on n times; A1's Y isn't moved by the line steps when it adds its increment.
+				if (down) {
+					a2.y = (i32) ((u32) a2.y + n * (a2.ysub ? 0xffff0000u : 0x10000u));
+				} else {
+					a2.x = (i32) ((u32) a2.x + n * 0x10000u);
+				}
+				// Not a phrase at a time (A2 adds one or nothing): a step with each pixel.
+				zSteps += laterZ * n;
+				ticks += (u64) cycle * n;
 				count -= n;
 				budget -= n;
 			}

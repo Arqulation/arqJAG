@@ -110,6 +110,13 @@ work.
   shaded fills, with the pattern fill compiled apart (in the general copy its new choices cost
   every pixel of one cartridge's 97 million-pixel pattern fills). On the Cortex-A55 all eight are
   faster: 2 to 8%, and one 21% (160 to 193 frames a second).
+  Then, again with every picture and sound as it was: a row of a fill that is the same in every
+  phrase is written as that phrase over and over, and an unshaded copy as one move of its bytes, the
+  steps each phrase takes counted for the row; and a line sampled from a source by A1's increment
+  (rotated or scaled) into a row or column of A2 goes through a loop of its own for each pixel size
+  and command, A2's pixels a fixed step apart instead of each one's address worked out. On the
+  Cortex-A55 one cartridge went from 125 to 153 frames a second (22%), another 13%, another 4%, and
+  none of the eight is slower beyond noise.
 - **Recompiler:** registers are kept in memory and each block ends at a jump. Blocks are set aside
   dormant with the words they were made from and revived when those words come back, as arqGBA's
   recompiler does. Compiled code is entered once a turn, as arqGBA's is, and goes from block to block
@@ -128,9 +135,11 @@ work.
   first. Compiled code is not used while an interrupt waits on a multiply-and-accumulate run or while
   single stepping.
 - **Blitter fast paths.** A fill with the pattern or the source data, and a copy with nothing to
-  test (shaded or not), go along a row in a loop of their own. Everything else (lines drawn with the increment, Z-buffered spans, shaded
-  or compared copies) goes a pixel at a time through the full loop, which has a compiled copy of
-  its own for each of the seven commands programs use most there.
+  test (shaded or not), go along a row in a loop of their own (written whole where every phrase is
+  alike). Lines sampled by A1's increment into A2 (compared, clipped or shaded or not) have a loop of
+  their own without the 2x picture. Everything else (lines drawn with the increment, Z-buffered
+  spans, sampled lines with the 2x picture) goes a pixel at a time through the full loop, which has a
+  compiled copy of its own for each of the eight commands programs use most there.
 - **Line output:** each line's buffer is filled and converted whether or not it changed (CRY four
   pixels at a time when each column is a whole number of buffer pixels).
 - **Run-ahead and rewind.** A state is 2.1 MB and saves or loads in under 0.1 ms on the mini PC, so
