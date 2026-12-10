@@ -195,7 +195,12 @@ No test was run on a real console.
     reads the first line of the display and the title sits on the screen; with them kept it reads
     the last, puts the title below the display, and shows nothing more than its logo. A phrase load
     or store is two such longs; whether one at an address that is not a phrase boundary takes the
-    phrase around it is not known. Nothing was measured on a console.
+    phrase around it is not known. Nothing was measured on a console. Only the low 24 bits of an
+    address go out, and whether it is in the chip's own space is told from them: the netlist notes
+    decode it from bits 15 to 23 and nothing above. A disc's sound program reads and writes the
+    DSP's flags at 80F1A100; taken as outside, the write that ends its interrupt routine cleared the
+    interrupt mask at once instead of an instruction later, and once the bus's timing (7, 11, 19)
+    was counted the routine's return went astray and the disc showed nothing.
 31. **MTOI.** The manual: "Extract the mantissa and sign from the IEEE 32-bit floating-point number
     in the source register, and create a signed integer in the destination. The most significant bit
     is bit 23, but it is sign extended." It can be read two ways: bit 23 as the sign, copied into

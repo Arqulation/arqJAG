@@ -215,7 +215,10 @@ static inline bool RISC_NAME(InRam)(u32 a) {
 	return a - RISC_RAM_BASE < RISC_RAM_SIZE;
 }
 
+// The address goes out as its low 24 bits, and the chip's own space is told from those (the netlist
+// notes): a program may reach its own registers with the top bits set.
 static NOINLINE u32 RISC_NAME(LoadOut)(u32 a, u32 size) {
+	a &= 0xffffff;
 #if RISC_HAS_JIT
 	// A wait's round gone round without being kept (riscjit.inc, Probe) reads nothing but RAM.
 	if (UNLIKELY(RISC_NAME(Noting)) && (a >= 0x800000 || RISC_NAME(IsLocal)(a))) {
@@ -237,6 +240,7 @@ static NOINLINE u32 RISC_NAME(LoadOut)(u32 a, u32 size) {
 }
 
 static NOINLINE void RISC_NAME(StoreOut)(u32 a, u32 v, u32 size) {
+	a &= 0xffffff;
 	if (RISC_NAME(IsLocal)(a)) {
 		RISC_NAME(LocalWrite)(a & ~3u, v);
 		return;
