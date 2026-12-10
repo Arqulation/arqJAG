@@ -82,6 +82,8 @@ static void runEvents(void) {
 		case EV_BLIT: blitEvent(); break;
 		case EV_UART_TX: jerryUartSent(); break;
 		case EV_UART_RX: jerryUartArrived(); break;
+		case EV_OP_START: tomObjectStart(); break;
+		case EV_VI: tomVideoInterrupt(); break;
 		}
 		// One that didn't say when it comes next doesn't come again.
 		if (jag.event[i] == when) {

@@ -404,12 +404,33 @@ static NOINLINE u32 busPixel(u32 a, u32 depth) {
 	return pixelRead(a, 0, depth);
 }
 
+// The blitter's accesses of the RAM, for their time: row is the row open, opened counts the rows it
+// opens (docs/OPEN-QUESTIONS.md, 7). Addresses outside the RAM leave its row open.
+static inline ALWAYS_INLINE void rowTo(u32 a, u32* row, u32* opened) {
+	if ((a & 0xffffff) < 0x800000) {
+		u32 const r = jagDramRow(a);
+		*opened += r != *row;
+		*row = r;
+	}
+}
+
+// An access by one of a blit's streams (source, destination read or write, either Z): a step in phrase
+// mode reads or writes a phrase once for all its pixels, so only a pixel in another phrase than the
+// stream's last is an access of its own.
+static inline ALWAYS_INLINE void stepTo(bool phrase, u32 a, u32* last, u32* row, u32* opened) {
+	u32 const at = a & ~7u;
+	if (!phrase || at != *last) {
+		*last = at;
+		rowTo(at, row, opened);
+	}
+}
+
 // A line of n pixels sampled from A1 as its increment moves it (a rotated or scaled source), written
 // to the RAM from at on, step bytes apart: the full loop's work for such a line, in the same order (a
 // source pixel read, compared, clipped, shaded and written), with what the command doesn't do there
 // left out and the depth fixed. A1 is left where the line took it.
 static inline ALWAYS_INLINE void spanRow(u32 const cmd, u32 const bytes, struct Gen* a1, u32 at, i32 step, u32 n, i32 incX, i32 incY,
-	i32 clipW, i32 clipH, i32 shade, u32 pat, u32 dmask) {
+	i32 clipW, i32 clipH, i32 shade, u32 pat, u32 dmask, u32* row, u32* opened) {
 	u32 const depth = bytes == 1 ? 3 : bytes == 2 ? 4 : 5;
 	u32 const base = a1->base, width = a1->width;
 	i32 x = a1->x, y = a1->y;
@@ -417,6 +438,7 @@ static inline ALWAYS_INLINE void spanRow(u32 const cmd, u32 const bytes, struct 
 		// Where genAddress puts the pixel, its stride one phrase.
 		u32 const from = (base + ((((u32) (y >> 16)) & 0xfff) * width + ((u32) x >> 16)) * bytes) & 0xffffff;
 		u32 s = from < JAG_RAM_SIZE ? ramPixel(&jag.ram[from], bytes) : busPixel(from, depth);
+		rowTo(from, row, opened);
 		bool inhibit = false;
 		if (cmd & DCOMPEN) {
 			inhibit = s == pat;
@@ -429,6 +451,7 @@ static inline ALWAYS_INLINE void spanRow(u32 const cmd, u32 const bytes, struct 
 			if (cmd & SRCSHADE) {
 				s = (s & ~0xffu) | saturate((i32) (s & 0xff) + shade, 0xff);
 			}
+			rowTo(at, row, opened);
 			ramPixelWrite(&jag.ram[at], bytes, s & dmask);
 		}
 	}
@@ -506,6 +529,7 @@ static inline ALWAYS_INLINE void blitAs(int who, u32 const cmd) {
 		hiTex = hiTexOf(&t);
 	}
 	u64 ticks = 0, budget = 1u << 24;
+	u32 row = jag.dramRow, opened = 0, lastS = ~0u, lastD = ~0u, lastW = ~0u, lastSZ = ~0u, lastDZ = ~0u, lastWZ = ~0u;
 	for (; outer && budget; outer--) {
 		// A count of zero is one step of the loop: a pixel, or what is left of a phrase.
 		u32 count = inner;
@@ -558,6 +582,25 @@ static inline ALWAYS_INLINE void blitAs(int who, u32 const cmd) {
 					}
 					// A step at each phrase's last pixel and at the line's last.
 					u32 const ends = phrase ? ((x & (perPhrase - 1)) + n) / perPhrase + (n == count && ((x + n) & (perPhrase - 1)) != 0) : n;
+					// The rows: a fill opens each it comes to; a copy goes from its source's row to its
+					// destination's at each step, which opens both every time when they are rows apart.
+					u32 const d0 = jagDramRow(at), d1 = jagDramRow(at + len - 1);
+					if (rowFill) {
+						opened += (d1 >= d0 ? d1 - d0 : 0) + (d0 != row);
+						row = d1;
+					} else {
+						u32 const s0 = jagDramRow(sat), s1 = jagDramRow(sat + len - 1);
+						if (s1 < d0 || d1 < s0) {
+							opened += 2 * ends - (s0 == row);
+							row = d1;
+						} else {
+							u32 const unit = phrase ? 8 : bytes;
+							for (u32 e = 0; e < ends; e++) {
+								rowTo(sat + e * unit, &row, &opened);
+								rowTo(at + e * unit, &row, &opened);
+							}
+						}
+					}
 					if (laneCmd & GOURD) {
 						for (u32 e = 0; e < ends; e++) {
 							stepLanes(laneCmd);
@@ -569,6 +612,7 @@ static inline ALWAYS_INLINE void blitAs(int who, u32 const cmd) {
 					u32 const dx = (x + k) & (perPhrase - 1);
 					u32 v;
 					if (copy) {
+						stepTo(phrase, sp + (sbit >> 3), &lastS, &row, &opened);
 						v = ramPixel(&jag.ram[sp + (sbit >> 3)], bytes);
 						sbit += dst->bpp;
 						if (sbit == 64) {
@@ -581,6 +625,7 @@ static inline ALWAYS_INLINE void blitAs(int who, u32 const cmd) {
 					if (shaded) {
 						v = ((v & ~0xffu) | saturate((i32) (v & 0xff) + shade, 0xff)) & dmask;
 					}
+					stepTo(phrase, dp + (dbit >> 3), &lastW, &row, &opened);
 					ramPixelWrite(&jag.ram[dp + (dbit >> 3)], bytes, v);
 					dbit += dst->bpp;
 					if (dbit == 64) {
@@ -623,9 +668,9 @@ static inline ALWAYS_INLINE void blitAs(int who, u32 const cmd) {
 			if (fits && (first > last ? first : last) + bytes <= JAG_RAM_SIZE) {
 				u32 const pat0 = (u32) B.patd & dmask;
 				switch (bytes) {
-				case 1: spanRow(cmd, 1, &a1, (u32) first, step, n, incX, incY, clipW, clipH, shade, pat0, dmask); break;
-				case 2: spanRow(cmd, 2, &a1, (u32) first, step, n, incX, incY, clipW, clipH, shade, pat0, dmask); break;
-				default: spanRow(cmd, 4, &a1, (u32) first, step, n, incX, incY, clipW, clipH, shade, pat0, dmask); break;
+				case 1: spanRow(cmd, 1, &a1, (u32) first, step, n, incX, incY, clipW, clipH, shade, pat0, dmask, &row, &opened); break;
+				case 2: spanRow(cmd, 2, &a1, (u32) first, step, n, incX, incY, clipW, clipH, shade, pat0, dmask, &row, &opened); break;
+				default: spanRow(cmd, 4, &a1, (u32) first, step, n, incX, incY, clipW, clipH, shade, pat0, dmask, &row, &opened); break;
 				}
 				// A2 moved on n times; A1's Y isn't moved by the line steps when it adds its increment.
 				if (down) {
@@ -650,9 +695,13 @@ static inline ALWAYS_INLINE void blitAs(int who, u32 const cmd) {
 			u32 s, d;
 			if (cmd & SRCEN) {
 				saddr = genAddress(src, &sbit);
+				stepTo(phrase, saddr, &lastS, &row, &opened);
 				s = pixelRead(saddr, sbit, src->depth);
 			} else {
 				s = (u32) (B.srcd >> shift) & dmask;
+			}
+			if (cmd & DSTEN) {
+				stepTo(phrase, daddr, &lastD, &row, &opened);
 			}
 			d = cmd & DSTEN ? pixelRead(daddr, dbit, dst->depth) : (u32) (B.dstd >> shift) & dmask;
 			u32 const pat = (u32) (B.patd >> shift) & dmask;
@@ -660,6 +709,12 @@ static inline ALWAYS_INLINE void blitAs(int who, u32 const cmd) {
 			if (dst->depth == 4) {
 				sz = (cmd & (SRCEN | SRCENZ)) == (SRCEN | SRCENZ) ? bus16(saddr + src->zoffs * 8 + (sbit >> 3)) : (u32) (B.srcz1 >> (16 * lane)) & 0xffff;
 				dz = cmd & DSTENZ ? bus16(daddr + dst->zoffs * 8 + (dbit >> 3)) : (u32) (B.dstz >> (16 * lane)) & 0xffff;
+				if ((cmd & (SRCEN | SRCENZ)) == (SRCEN | SRCENZ)) {
+					stepTo(phrase, saddr + src->zoffs * 8, &lastSZ, &row, &opened);
+				}
+				if (cmd & DSTENZ) {
+					stepTo(phrase, daddr + dst->zoffs * 8, &lastDZ, &row, &opened);
+				}
 			}
 			// What stops the pixel being written.
 			bool inhibit = false;
@@ -688,16 +743,20 @@ static inline ALWAYS_INLINE void blitAs(int who, u32 const cmd) {
 				} else {
 					w = (lfu & 1 ? ~s & ~d : 0) | (lfu & 2 ? ~s & d : 0) | (lfu & 4 ? s & ~d : 0) | (lfu & 8 ? s & d : 0);
 				}
+				stepTo(phrase, daddr, &lastW, &row, &opened);
 				pixelWrite(daddr, dbit, dst->depth, w & dmask);
 				if (hi) {
 					hiNote(daddr + (dbit >> 3), dst->depth, w & dmask, hiTex, &a1);
 				}
 				if (cmd & DSTWRZ && dst->depth == 4) {
+					stepTo(phrase, daddr + dst->zoffs * 8, &lastWZ, &row, &opened);
 					bus16w(daddr + dst->zoffs * 8 + (dbit >> 3), sz);
 				}
 			} else if (cmd & BKGWREN) {
+				stepTo(phrase, daddr, &lastW, &row, &opened);
 				pixelWrite(daddr, dbit, dst->depth, d);
 				if (cmd & DSTWRZ && dst->depth == 4) {
+					stepTo(phrase, daddr + dst->zoffs * 8, &lastWZ, &row, &opened);
 					bus16w(daddr + dst->zoffs * 8 + (dbit >> 3), dz);
 				}
 			}
@@ -753,12 +812,16 @@ static inline ALWAYS_INLINE void blitAs(int who, u32 const cmd) {
 	B.reg[A1_PIXEL] = ((u32) a1.y & 0xffff0000) | (u32) a1.x >> 16;
 	B.reg[A1_FPIXEL] = ((u32) a1.y & 0xffff) << 16 | ((u32) a1.x & 0xffff);
 	B.reg[A2_PIXEL] = ((u32) a2.y & 0xffff0000) | (u32) a2.x >> 16;
+	// Opening rows of the RAM, and the bus the object processor takes.
+	jag.dramRow = row;
+	ticks = tomBusStretch(ticks + (u64) opened * jagDramOpen());
 	if (ticks > 0x400000) {
 		ticks = 0x400000;
 	}
 	// Busy from where its starter's clock stands, or from the end of a blit not yet over.
 	u64 const start = jagTime(who);
-	B.busyUntil = (B.busyUntil > start ? B.busyUntil : start) + ticks;
+	B.busyFrom = B.busyUntil > start ? B.busyUntil : start;
+	B.busyUntil = B.busyFrom + ticks;
 	if (jag.cpu.raised && !(cmd & BUSHI)) {
 		jag.cpu.owed = B.busyUntil > jag.cpu.owed ? B.busyUntil : jag.cpu.owed;
 	} else {
@@ -793,6 +856,31 @@ static void blit(int who) {
 	case PATDSEL: blitAs(who, rest | PATDSEL); break;
 	default: blitAs(who, cmd); break;
 	}
+}
+
+// A RISC processor's read or write of the RAM: it waits out the object processor's part of the line, and
+// opens its row unless that is the one open. Under a blit at normal priority (below both RISC processors
+// on the bus) it goes in between two of the blit's cycles: it waits for the one under way and opens its
+// own row, and the blit is longer by the access's cycle and by opening its row again. Only an access in
+// the blit's own time: the processors take turns, so one behind the others may make accesses from
+// before the blit began, which held nothing up; and a blit whose end has been seen to is left over.
+u32 jagRamTurn(u64 when, u32 a) {
+	u32 const wait = tomBusWait(when), open = jagDramOpen();
+	if (when >= B.busyFrom && when < B.busyUntil && jag.event[EV_BLIT] == B.busyUntil && !(B.reg[B_CMD] & BUSHI)) {
+		B.busyUntil += 2 + 2 * open;
+		jagSchedule(EV_BLIT, B.busyUntil);
+		return wait + 1 + open;
+	}
+	u32 const row = jagDramRow(a);
+	if (wait) {
+		jag.dramRow = row;
+		return wait;
+	}
+	if (row != jag.dramRow) {
+		jag.dramRow = row;
+		return open;
+	}
+	return 0;
 }
 
 void blitEvent(void) {

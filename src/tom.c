@@ -635,6 +635,13 @@ static void opScaledHi(u64 p1, u64 p2, u32 data, u32 height, u32 next, u32 hscal
 // off the bus.
 static inline u32 halfLine(void);
 
+// The object processor's time on the line: the 68000 is held for it, and the processors below it on the
+// bus wait for it (tomBusWait).
+static void opDone(u32 ticks) {
+	T.opBus += ticks;
+	jagStall(ticks);
+}
+
 // The object processor goes down its list until a stop object, or until the line is over: a list with
 // no end (one that links back on itself, as a cartridge's is before it has made its own) takes the bus
 // for the whole line and no longer, and is begun again on the next.
@@ -695,7 +702,7 @@ static void opRun(void) {
 			T.opAt = a + 8;
 			T.opWaiting = 1;
 			gpuInterrupt(GPU_INT_OBJECT);
-			jagStall(ticks < lineTicks ? ticks : lineTicks);
+			opDone(ticks < lineTicks ? ticks : lineTicks);
 			return;
 		case 3: {  // a branch
 			bool take;
@@ -716,16 +723,16 @@ static void opRun(void) {
 				tomInterrupt(INT_OBJECT);
 			}
 			T.opActive = 0;
-			jagStall(ticks < lineTicks ? ticks : lineTicks);
+			opDone(ticks < lineTicks ? ticks : lineTicks);
 			return;
 		default:
 			T.opActive = 0;
-			jagStall(ticks < lineTicks ? ticks : lineTicks);
+			opDone(ticks < lineTicks ? ticks : lineTicks);
 			return;
 		}
 	}
 	T.opActive = 0;
-	jagStall(ticks < lineTicks ? ticks : lineTicks);
+	opDone(ticks < lineTicks ? ticks : lineTicks);
 }
 
 // ---- The picture
@@ -988,9 +995,18 @@ static void showLine(void) {
 	}
 }
 
+// Where in a line the horizontal count reaches v (bit 10 the half): HDB1, HDB2, HDE and the like.
+static u32 lineTick(u32 v) {
+	u32 const half = halfLine(), low = v & 0x3ff;
+	return low < half ? low + (v >> 10 & 1) * half : 0;
+}
+
+// A line's start ends the one before: the object processor, if it was waiting on the graphics
+// processor, is done with it. Its run begins when the horizontal count reaches the display's start
+// (HDB1 or HDB2, whichever comes first: the netlist notes start it on either), not at the line's.
 static void startLine(void) {
-	u32 const vmode = T.reg[T_VMODE];
 	T.opVc = T.vc;
+	T.opBus = 0;
 	T.lineOpen = 1;
 	T.opWaiting = 0;
 	T.opActive = 0;
@@ -999,6 +1015,20 @@ static void startLine(void) {
 	if (!T.lineActive) {
 		return;
 	}
+	u32 const a = lineTick(T.reg[T_HDB1]), b = lineTick(T.reg[T_HDB2]);
+	u32 const at = a < b ? a : b;
+	if (at) {
+		jagSchedule(EV_OP_START, T.lineStart + at);
+		return;
+	}
+	tomObjectStart();
+}
+
+void tomObjectStart(void) {
+	u32 const vmode = T.reg[T_VMODE];
+	u64 const due = jag.event[EV_OP_START];
+	jagSchedule(EV_OP_START, JAG_NEVER);
+	T.opStart = due != JAG_NEVER ? due : T.lineStart;
 	hiTouched[T.writing] = false;
 	if (vmode & 0x80) {
 		u16* buffer = T.lbuf[T.writing];
@@ -1030,8 +1060,14 @@ void tomHalfLine(void) {
 		T.field = last & 1 ? 0 : T.field ^ 1;
 		wrapped = true;
 	}
+	// The video interrupt: in half line VI, when the horizontal count reaches HDE (the netlist notes).
 	if (T.vc == (T.reg[T_VI] & 0x7ff)) {
-		tomInterrupt(INT_VIDEO);
+		u32 const at = T.reg[T_HDE] & 0x3ff;
+		if (at && at < halfLine()) {
+			jagSchedule(EV_VI, when + at);
+		} else {
+			tomInterrupt(INT_VIDEO);
+		}
 	}
 	if (T.vc & 1) {
 		return;
@@ -1049,6 +1085,36 @@ void tomHalfLine(void) {
 		geometry();
 	}
 	startLine();
+}
+
+void tomVideoInterrupt(void) {
+	jagSchedule(EV_VI, JAG_NEVER);
+	tomInterrupt(INT_VIDEO);
+}
+
+// The object processor is above the RISC processors (at their normal priority) and the blitter on the
+// bus, and keeps it for its run down the list (each of its objects' RELEASE bits clear, as programs
+// leave them): its time is taken from where its run on each line begins. An access in it waits for its
+// end and then opens its own row of the RAM again.
+u32 tomBusWait(u64 when) {
+	u32 const busy = T.opBus;
+	if (!busy) {
+		return 0;
+	}
+	u64 const line = 2 * (u64) halfLine();
+	u64 const into = when >= T.opStart ? (when - T.opStart) % line : line - 1 - (T.opStart - 1 - when) % line;
+	return into < busy ? (u32) (busy - into) + jagDramOpen() : 0;
+}
+
+// A blit is made longer by the object processor's share of each line it runs through, the line under way
+// taken as like those, and by opening its row again after each.
+u64 tomBusStretch(u64 ticks) {
+	u64 const busy = T.opBus, line = 2 * (u64) halfLine();
+	if (!busy || 2 * busy >= line) {
+		return ticks;
+	}
+	u64 const longer = ticks + ticks * busy / (line - busy);
+	return longer + longer / line * jagDramOpen();
 }
 
 void tomLoaded(void) {

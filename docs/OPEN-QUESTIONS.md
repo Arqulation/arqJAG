@@ -50,8 +50,16 @@ No test was run on a real console.
 7. **How long a blit takes.** Two clock ticks for the write of each step of the inner loop and two
    for each read (source, destination, the two Z reads, the Z write), four between lines; a step is
    a pixel, or a phrase in phrase mode. Two ticks is the netlist notes' length of a memory cycle on
-   an open page of the RAM; page misses, the loop's own states and the bus being taken by the
-   object processor are not counted. The blit's work is done whole when it is started, and nothing
+   an open page of the RAM. Opening another page (a row of 2K) costs 3, 5 or 7 ticks more (the
+   manual), chosen by the DRAM speed in MEMCON1's bits 5 and 6 as the netlist notes have it; a blit
+   counts a row opened each time one of its accesses goes to another row than the last access did,
+   so a copy between two rows far apart opens both at every step. The object processor is above the
+   blitter on the bus: a blit is made longer by its share of each line (19) and by opening its row
+   again after it. A RISC processor at its normal priority is above a blit at normal priority and
+   goes in between two of its cycles (the netlist notes): each RAM access it makes while a blit is
+   under way makes the blit a cycle and a row opening longer. A blit with BUSHI set is not slowed
+   by them, and does not hold them off either, which the manual's order would have it do. The
+   loop's own states and the RAM's refresh are not counted. The blit's work is done whole when it is started, and nothing
    sees it half done; for its time the blitter reads as busy, the 68000 (below it on the bus) is
    stopped unless an interrupt has raised it above the blitter (53), and the graphics processor
    (above it, by the manual's order of bus priority) goes on running, with the blitter's interrupt
@@ -79,7 +87,13 @@ No test was run on a real console.
 11. **RISC instruction times.** One tick for most instructions, two for one that writes a register
     from the ALU, three for MOVEI and a load from the chip's own RAM, two for a store, more for the
     indexed forms, jumps taken, DIV (18), loads and stores outside the chip (9 and 6) and an
-    interrupt (6). These are the netlist notes' figures; none was measured here. The high long
+    interrupt (6). These are the netlist notes' figures; none was measured here. A load or store to
+    the RAM also waits out the rest of the object processor's time on the line if it falls in it
+    (19), and opens its row if the last access to the RAM by any part left another one open (7),
+    which every access after the object processor's time does. The two RISC processors' accesses
+    are counted in the order they are run, which in Balanced and Exact is not the order of their
+    clocks to the tick. The flags interlock the netlist notes give (a compare and the conditional
+    jump after it, a tick more) is not modelled. The high long
     register being overwritten by any outside load (one of Tom's listed faults) is not modelled.
 12. **MMULT** takes its row from register bank 1 whichever bank is in use, reads its coefficients
     from the low 4K of the chip's RAM, and takes two operands from each register low half first.
@@ -114,14 +128,30 @@ No test was run on a real console.
     and a line of the object is used up. The horizontal scale starts each line with a remainder of
     one whole pixel.
 18. **The display's lines.** A line is one of the display's from VDB up to VDE (a VDE past the last
-    line, as Atari told programs to set it, means to the end of the field). Lines start on even
+    line, as Atari told programs to set it, means to the end of the field). The netlist notes
+    have a latch instead, set when VC reaches VDB and cleared when it reaches VDE, so that with VDE
+    past the last line the object processor also runs on the next field's lines above VDB. Done
+    that way here, three cartridge images of one fighting game and a golf prototype never show a
+    picture, and another fighting game's demo stops in Balanced; something else must differ as
+    well, and the code keeps the range. On each line the object processor starts when the
+    horizontal count reaches HDB1 or HDB2, whichever comes first, and the video interrupt comes
+    in half line VI when the count reaches HDE (both the netlist notes); bit 10 of HDE, the half
+    of the line, is not compared with the half line VI is in. A racing game's vertical blank
+    routine restarts the graphics processor by writing its flags and then stopping it, without
+    waiting for it, while the object processor still runs (VDE is past the last line): with the
+    video interrupt at the start of half line VI and the object processor at the start of each
+    line, an object processor interrupt fell between the two writes and left the processor's
+    interrupt mask set for good. Lines start on even
     counts of VC only, so an interlaced display is shown as its fields one after another. The
     picture is what lies between HBE and HBB and between VBE and VBB. A program may change the
     pixel width part way down the picture: the picture is made as wide as the narrowest pixel the
     field before used, and each line fills it at its own width (`showLine`).
 19. **The object processor's time.** It takes the bus from the 68000 for as long as its list takes
     on each line, and for no more than the line: a list with no end is cut off there and begun
-    again on the next line.
+    again on the next line. It is above every other master (the manual's bug list says none may be
+    put above it) and keeps the bus for its whole run, its objects' RELEASE bits clear as programs
+    leave them: a RISC processor's access to the RAM in that time waits for the end of it (11), and
+    a blit is made longer by it (7).
 20. **Jerry's timers** stop for a period under 16 ticks, and Tom's programmable timer never runs
     faster than that. This keeps a wrongly set timer from taking all of the time; the real limit is
     not known here.

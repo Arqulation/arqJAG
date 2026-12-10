@@ -26,8 +26,8 @@ enum { JAG_AUDIO_RATE = 48000, JAG_AUDIO_MAX = 2048 };
 // Who is on the bus.
 enum { WHO_M68K, WHO_GPU, WHO_DSP, WHO_OP, WHO_BLIT };
 // What comes round by the clock: Tom's half lines and its timer, Jerry's two timers and its serial
-// words, and the CD drive's sectors.
-enum { EV_HALFLINE, EV_TOM_PIT, EV_JPIT1, EV_JPIT2, EV_I2S, EV_CD, EV_BLIT, EV_UART_TX, EV_UART_RX, EV_COUNT };
+// words, the CD drive's sectors, and within a line the object processor's start and the video interrupt.
+enum { EV_HALFLINE, EV_TOM_PIT, EV_JPIT1, EV_JPIT2, EV_I2S, EV_CD, EV_BLIT, EV_UART_TX, EV_UART_RX, EV_OP_START, EV_VI, EV_COUNT };
 #define JAG_NEVER UINT64_MAX
 
 // A controller's buttons, as bits of jagPads.
@@ -76,12 +76,17 @@ struct Tom {
 	u16 top, left, width, height, pixelWidth;
 	u16 finest;               // the narrowest pixel a line of the field in progress had (0: none yet)
 	u32 frames;
+	// The bus the object processor took on the line under way (ticks, from opStart), which the
+	// processors below it wait out (tomBusWait).
+	u64 opStart;
+	u32 opBus;
 };
 
 struct Blitter {
 	u32 reg[0x28];            // F02200 to F0229F, as longs
 	u64 srcd, dstd, dstz, srcz1, srcz2, patd;
 	u64 busyUntil;            // when the blit under way is over: its work is done at its start, and it stays busy this long
+	u64 busyFrom;             // when it began (after the one before it, if that was still going)
 };
 
 struct Eeprom {
@@ -183,6 +188,8 @@ struct Jaguar {
 	// has run far past what it posted.
 	u8 cpuYield;
 	u64 fineUntil;
+	// The row (page) of the RAM left open by the last access that charged for opening one (jagRamTurn).
+	u32 dramRow;
 	struct {
 		struct M68000 m68k;
 		u64 clock;
@@ -283,6 +290,24 @@ void jagWrite32(u32 address, u32 data, int who);
 void jagSchedule(int event, u64 when);
 // The 68000 held off the bus for this many ticks.
 void jagStall(u32 ticks);
+// The RAM's rows: a row is 2K, one open at a time; opening another costs 3, 5 or 7 ticks more than the
+// two of a cycle on the open one, by the DRAM speed in MEMCON1's bits 5 and 6 (docs/OPEN-QUESTIONS.md, 7).
+enum { JAG_DRAM_ROW_SHIFT = 11 };
+static inline u32 jagDramRow(u32 a) {
+	return (a & (JAG_RAM_SIZE - 1)) >> JAG_DRAM_ROW_SHIFT;
+}
+static inline u32 jagDramOpen(void) {
+	static const u8 extra[4] = { 7, 7, 5, 3 };
+	return extra[jag.tom.reg[T_MEMCON1] >> 5 & 3];
+}
+// The time a RISC processor's read or write of the RAM at when waits beyond the cycle it is charged:
+// for the object processor's part of the line, and to open its row; and a blit under way at normal
+// priority is made longer by it (jagRamTurn).
+u32 jagRamTurn(u64 when, u32 a);
+// The object processor's part of the bus: what an access at when waits for it, and a blit of ticks
+// made longer by it.
+u32 tomBusWait(u64 when);
+u64 tomBusStretch(u64 ticks);
 // The time the part on the bus has reached.
 u64 jagTime(int who);
 
@@ -368,6 +393,8 @@ void tomPower(void);
 u16 tomRead16(u32 a, int who);
 void tomWrite16(u32 a, u16 v, u16 mask, int who);
 void tomHalfLine(void);
+void tomObjectStart(void);
+void tomVideoInterrupt(void);
 void tomTimer(void);
 void tomInterrupt(int which);
 void tomUpdateIrq(void);

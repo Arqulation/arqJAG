@@ -233,6 +233,8 @@ static NOINLINE u32 RISC_NAME(LoadOut)(u32 a, u32 size) {
 	CHIP.clock += RISC_T_EXT_LOAD - RISC_T_LOAD;
 	if (a >= 0x800000) {
 		RISC_NAME(Outside) = 1;
+	} else {
+		CHIP.clock += jagRamTurn(CHIP.clock, a);
 	}
 	// A long's address leaves out its low two bits, as a word's leaves out its low bit
 	// (docs/OPEN-QUESTIONS.md, 30).
@@ -246,6 +248,9 @@ static NOINLINE void RISC_NAME(StoreOut)(u32 a, u32 v, u32 size) {
 		return;
 	}
 	CHIP.clock += RISC_T_EXT_STORE - RISC_T_STORE;
+	if (a < 0x800000) {
+		CHIP.clock += jagRamTurn(CHIP.clock, a);
+	}
 	if (size == 0) {
 		RISC_EXT_WRITE8(a, (u8) v);
 	} else if (size == 1) {

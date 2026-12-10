@@ -972,10 +972,12 @@ static inline bool RISC_NAME(Takeable)(void) {
 // was, then puts the processor back as it found it: nothing it did is kept, so where the turn ends is
 // where compiled code would end it. It stops before anything that stores or would let an interrupt be
 // taken, and at a load from outside the RAM, which is not made (see LoadOut). The round's ticks if it
-// came back (NoteFailed says whether what it read was all noted), else 0.
+// came back (NoteFailed says whether what it read was all noted), else 0. The RAM's open row and the end
+// of a blit its reads went in between (jagRamTurn) are put back as well.
 static NOINLINE u64 RISC_NAME(Probe)(void) {
 	size_t const compared = offsetof(struct Risc, clock);
-	u32 const at = CHIP.pc, exit = RISC_NAME(Exit);
+	u32 const at = CHIP.pc, exit = RISC_NAME(Exit), row = jag.dramRow;
+	u64 const blitEnd = jag.blit.busyUntil;
 	bool back = false;
 	memcpy(&RISC_NAME(Seen), &CHIP, sizeof(CHIP));
 	RISC_NAME(WaitReads) = 0;
@@ -1002,6 +1004,11 @@ static NOINLINE u64 RISC_NAME(Probe)(void) {
 	u64 const round = back ? CHIP.clock - RISC_NAME(Seen).clock : 0;
 	memcpy(&CHIP, &RISC_NAME(Seen), sizeof(CHIP));
 	RISC_NAME(Exit) = exit;
+	jag.dramRow = row;
+	if (jag.blit.busyUntil != blitEnd) {
+		jag.blit.busyUntil = blitEnd;
+		jagSchedule(EV_BLIT, blitEnd);
+	}
 	return round;
 }
 

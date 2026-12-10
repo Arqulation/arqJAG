@@ -49,16 +49,18 @@ work.
 ## Accuracy
 
 - **The bus.** One master at a time owns it and the 68000 is stopped for a blit's (unless an
-  interrupt has raised it, open question 53) or the object processor's time, but no part waits
-  for another part's cycle, and DRAM page misses and refresh
-  are not counted. The 68000's cycles have the lengths open question 28 gives; ROM read by the
+  interrupt has raised it, open question 53) or the object processor's time. The RISC processors
+  and the blitter wait for the object processor and open RAM rows (open questions 7, 11 and 19),
+  but the 68000's RAM row changes, BUSHI blits holding the RISC processors off and the RAM's
+  refresh are not counted. The 68000's cycles have the lengths open question 28 gives; ROM read by the
   RISC processors, the blitter or the object processor is charged as RAM.
 - **The pace of a program the RISC processors drive.** One figure from a console is known, second
   hand (another emulator's authors filmed it): a cartridge's self-running demo shows a new picture
-  every 4.0 fields. Here the same demo shows one every 2.0 to 2.9 fields, so the core runs that
-  program about 1.7 times too fast. Which of the graphics processor's instruction times, its
-  waits for the bus, the blitter's time and the 68000's is short is not known (open questions 7,
-  11 and 28).
+  every 4.0 fields. Here the same demo shows one every 2.6 to 3.4 fields, about 3.0 on average
+  (2.5 before the RAM's rows and the object processor's share of the bus were counted), so the core
+  runs that program about 1.3 times too fast. What is still short is not known: the program flips
+  no sooner than every 2 fields, so the console takes 3 to 4 to draw a picture; the flags interlock,
+  the RAM's refresh and the 68000's row changes are not counted (open questions 7, 11 and 28).
 - **The object processor's time** is charged as three ticks a phrase read. Its real time on a line
   decides what a program can change before the beam gets there.
 - **The blitter's listed faults** and its collision stop (open question 9).
