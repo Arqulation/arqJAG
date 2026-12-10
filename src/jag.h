@@ -208,10 +208,11 @@ struct Jaguar {
 		u64 blitFrom;
 		u8 held;
 		// Its bus cycles, the last JAG_CPU_LOG of busCount: where each began and ended, for another
-		// master wanting the bus at a time the 68000 may have had it (jagCpuBus). row: the RAM's row its
-		// own accesses left open.
+		// master wanting the bus at a time the 68000 may have had it (jagCpuBus), and whether each was to
+		// the cartridge. row: the RAM's row its own accesses left open.
 		u64 busFrom[JAG_CPU_LOG], busTo[JAG_CPU_LOG];
 		u64 busCount;
+		u8 busRom[JAG_CPU_LOG];
 		u32 row;
 	} cpu;
 	struct Risc gpu, dsp;
@@ -301,10 +302,11 @@ void jagSchedule(int event, u64 when);
 // The 68000 held off the bus for this many ticks.
 void jagStall(u32 ticks);
 // Another master (who: the graphics processor 0, the DSP 1) wanting the bus at when, which it last had
-// until *since: the ticks it waits for the 68000's cycle under way, and hand more for the bus to be
-// handed over when the 68000 has had it since; the 68000, wanting it again in that time, is held up
-// charge ticks. *since is set to when the master has it.
-u32 jagCpuBus(int who, u64 when, u64* since, u32 hand, u32 charge);
+// until *since: the ticks it waits for the 68000's cycle under way, slow more if that was to the
+// cartridge, and, when the 68000 has had the bus since, hand more for it to be handed over (romHand more
+// from a cycle to the cartridge); the 68000, wanting it again in that time, is held up charge ticks.
+// *since is set to when the master has it.
+u32 jagCpuBus(int who, u64 when, u64* since, u32 hand, u32 romHand, u32 slow, u32 charge);
 // The RAM's rows: a row is 2K, one open at a time; opening another costs 3, 5 or 7 ticks more than the
 // two of a cycle on the open one, by the DRAM speed in MEMCON1's bits 5 and 6 (docs/OPEN-QUESTIONS.md, 7).
 enum { JAG_DRAM_ROW_SHIFT = 11 };

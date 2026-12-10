@@ -672,6 +672,10 @@ static u32 refreshes(bool all) {
 // The object processor goes down its list until a stop object, or until the line is over: a list with
 // no end (one that links back on itself) takes the bus for the whole line and no longer, and is begun
 // again on the next.
+// A phrase of a bitmap's data takes 4 ticks of the bus: two probe programs run on a console, with 8-bit
+// bitmaps, have the 68000 lose that much to each (docs/OPEN-QUESTIONS.md, 19 and 56), and it is the
+// time the manual gives the object processor to write the phrase's eight pixels to the line buffer.
+enum { OP_PHRASE = 4 };
 // Its address counter holds bits 3 to 21 (the netlist, OB.NET): a link, or a step to the next phrase,
 // changes only those, and the top two bits stay as the list's pointer was written. A list begun in a
 // cartridge goes on in the cartridge: one that links to 2000 reads it at 802000, not in RAM.
@@ -698,7 +702,7 @@ static void opRun(void) {
 						u32 const d[2] = { data, data }, sub[2] = { 0, 1 };
 						opBitmapHi(p1, d, sub, dwidth * 8, 0x20);
 					}
-					ticks += 3 + 3 * opBitmap(p1, data, 0x20);
+					ticks += 3 + OP_PHRASE * opBitmap(p1, data, 0x20);
 					height--;
 					data += dwidth * 8;
 				} else {
@@ -711,7 +715,7 @@ static void opRun(void) {
 					if (UNLIKELY(jagHiRes)) {
 						opScaledHi(p1, p2, data, height, dwidth * 8, hscale);
 					}
-					ticks += 6 + 3 * opBitmap(p1, data, hscale);
+					ticks += 6 + OP_PHRASE * opBitmap(p1, data, hscale);
 					while (remainder < 0 && vscale && height) {
 						remainder += (i32) vscale;
 						height--;

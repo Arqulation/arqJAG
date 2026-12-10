@@ -43,9 +43,11 @@ static NOINLINE void cpuSync(u32 a) {
 
 enum { CPU_RAM_WAIT = 2 };
 
-// A cycle noted for the others (jagCpuBus): it began eight ticks before the access (M68K_WAIT) and ends now.
-static inline void cpuBusNote(u64 from) {
+// A cycle noted for the others (jagCpuBus): it began eight ticks before the access (M68K_WAIT), ends now,
+// and was or wasn't to the cartridge.
+static inline void cpuBusNote(u64 from, u32 a) {
 	u32 const i = (u32) (jag.cpu.busCount++ % JAG_CPU_LOG);
+	jag.cpu.busRom[i] = a - 0x800000 < 0x700000;
 	jag.cpu.busFrom[i] = from;
 	jag.cpu.busTo[i] = jag.cpu.clock;
 }
@@ -80,7 +82,7 @@ static inline u16 cpuRead(u32 a) {
 	u64 const from = jag.cpu.clock - 8;
 	if (LIKELY(a < JAG_RAM_SIZE)) {
 		cpuRamWait(a);
-		cpuBusNote(from);
+		cpuBusNote(from, a);
 		return ramRead16(a);
 	}
 	if (a >= 0xf00000) {
@@ -94,7 +96,7 @@ static inline u16 cpuRead(u32 a) {
 		} else {
 			jag.cpu.clock += cpuRomWait();
 		}
-		cpuBusNote(from);
+		cpuBusNote(from, a);
 		// The cartridge, where most programs run, read here as jagRead16 reads it.
 		u32 const c = a & 0xfffffe;
 		if (c >= 0x800000 && c < 0xdfff00 && !jag.cd.slot) {
@@ -103,7 +105,7 @@ static inline u16 cpuRead(u32 a) {
 		}
 		return jagRead16(a, WHO_M68K);
 	}
-	cpuBusNote(from);
+	cpuBusNote(from, a);
 	return jagRead16(a, WHO_M68K);
 }
 
@@ -119,7 +121,7 @@ static inline void cpuWrite(unsigned upper, unsigned lower, u32 a, u16 v) {
 	if (LIKELY(a < JAG_RAM_SIZE)) {
 		jag.cpu.clock += CPU_WRITE_WAIT;
 		cpuRamWait(a);
-		cpuBusNote(from);
+		cpuBusNote(from, a);
 		u8* p = &jag.ram[a & ~1u];
 		if (upper) {
 			p[0] = (u8) (v >> 8);
@@ -140,7 +142,7 @@ static inline void cpuWrite(unsigned upper, unsigned lower, u32 a, u16 v) {
 	} else {
 		jag.cpu.clock += cpuRomWait();
 	}
-	cpuBusNote(from);
+	cpuBusNote(from, a);
 	jagWrite16m(a, v, (u16) ((upper ? 0xff00 : 0) | (lower ? 0x00ff : 0)), WHO_M68K);
 	// Fast: a write to either RISC processor starts or lengthens a stretch of short turns, and when
 	// one isn't already running ends the 68000's turn here (jagRunFrame).

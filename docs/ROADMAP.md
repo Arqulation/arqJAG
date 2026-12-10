@@ -52,22 +52,26 @@ work.
   interrupt has raised it, open question 53) or the object processor's time. The RISC processors
   take it from the 68000 for each access outside their own RAM; they and the blitter wait for the
   object processor and open RAM rows; the 68000's row changes and the RAM's refresh are counted
-  (open questions 7, 11, 19, 28 and 55). A console's bus probes, run here by `tools/hwtime.c`, are
-  met by most of these figures (open question 56). Not counted: the two RISC processors holding
-  each other off, BUSHI blits holding the RISC processors off, and the object processor's whole
-  time for a bitmap. ROM read by the RISC processors, the blitter or the object processor is
-  charged as RAM.
+  (open questions 7, 11, 19, 28 and 55). Two probe programs timed on a console, one run here by
+  `tools/hwtime.c` and one as it is, are met by most of these figures (open question 56). Not
+  counted: the two RISC processors holding each other off, BUSHI blits holding the RISC processors
+  off, and why the DSP's reads cost more beside a 68000 running in the cartridge (charged as the
+  probes have it, not understood). ROM read by the RISC processors, the blitter or the object
+  processor is charged as RAM.
 - **The pace of a program the RISC processors drive.** One figure from a console is known, second
   hand (another emulator's authors filmed it): a cartridge's self-running demo shows a new picture
-  every 4.0 fields. Here the same demo shows one every 3.7 fields in each mode (2.5 before the
+  every 4.0 fields. Here the same demo shows one every 3.55 fields in each mode (2.5 before the
   RAM's rows and the object processor's share of the bus were counted, 3.0 before the RISC
   pipeline's waits, the RISC processors' taking of the bus, the 68000's writes and rows and the
-  refresh were), so the core runs that program about 1.08 times too fast. The largest part known
-  to be left is the object processor's time for a bitmap, which the console's probe has 1.4 times
-  what it is here (open question 19).
-- **The object processor's time** is charged as three ticks a phrase read, which a console's probe
-  has short (open question 19). Its real time on a line decides what a program can change before
-  the beam gets there.
+  refresh were, 3.7 before the DSP's reads beside a 68000 in RAM were made as cheap as a console's
+  probe has them), so the core runs that program about 1.13 times too fast. The largest part known
+  to be left is the two RISC processors holding each other off when both read RAM, as that
+  program's do: a console's probe gives the graphics processor half the turns it gets here (open
+  question 11).
+- **The object processor's time** is charged as four ticks a phrase of a bitmap, as two probe
+  programs timed on a console have it for 8-bit pixels (open question 19); other depths, and three
+  full-width bitmaps on a line, which stop a console's 68000, are not known. Its real time on a line
+  decides what a program can change before the beam gets there.
 - **The blitter's listed faults** and its collision stop (open question 9).
 - **Interlace** as two fields woven, and VMODE changes in the middle of a line.
 
@@ -138,6 +142,8 @@ work.
   compiled code (a call for it cost up to 20%), the 68000's bus cycles looked up from where each
   processor last looked, and a wait's round taken from its first time round, with its first
   instruction's wait put as the loop leaves it rather than as the code before left it.
+  Charging the DSP's taking of the bus as the second console probe has it, and bitmaps 4 ticks a
+  phrase, left five of the six within 2% on the Cortex-A55 and made one 10% faster.
 - **Recompiler:** registers are kept in memory and each block ends at a jump. Blocks are set aside
   dormant with the words they were made from and revived when those words come back, as arqGBA's
   recompiler does. Compiled code is entered once a turn, as arqGBA's is, and goes from block to block

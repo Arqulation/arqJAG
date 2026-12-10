@@ -62,7 +62,7 @@ void jagStall(u32 ticks) {
 // depend on it.
 static u64 jagCpuBusAt[2];
 
-u32 jagCpuBus(int who, u64 when, u64* since, u32 hand, u32 charge) {
+u32 jagCpuBus(int who, u64 when, u64* since, u32 hand, u32 romHand, u32 slow, u32 charge) {
 	u64 const n = jag.cpu.busCount, first = n > JAG_CPU_LOG ? n - JAG_CPU_LOG : 0;
 	// The first cycle that begins after when.
 	u64 lo = jagCpuBusAt[who];
@@ -79,12 +79,20 @@ u32 jagCpuBus(int who, u64 when, u64* since, u32 hand, u32 charge) {
 	jagCpuBusAt[who] = lo;
 	u32 wait = 0;
 	if (lo > first) {
-		u64 const to = jag.cpu.busTo[(lo - 1) % JAG_CPU_LOG];
+		u32 const last = (u32) ((lo - 1) % JAG_CPU_LOG);
+		u64 const to = jag.cpu.busTo[last];
 		if (to > when) {
 			wait = (u32) (to - when);
 		}
+		// After a cycle to the cartridge, slow ticks more, and romHand more if the bus is handed over. Two
+		// probe programs run on a console have the DSP's reads of RAM take 40.6 ticks each with the
+		// 68000 running in the cartridge and 17.5 with it running in RAM, the reads otherwise alike
+		// (docs/OPEN-QUESTIONS.md, 11): those costs come with the cartridge, and the 68000 loses the
+		// same in both.
+		bool const rom = jag.cpu.busRom[last];
+		wait += rom ? slow : 0;
 		if (to > *since) {
-			wait += hand;
+			wait += hand + (rom ? romHand : 0);
 			bool const wants = lo < n ? jag.cpu.busFrom[lo % JAG_CPU_LOG] < when + wait + charge : !jag.cpu.m68k.r.stop;
 			if (wants) {
 				jagStall(charge);

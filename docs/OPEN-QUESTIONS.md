@@ -12,9 +12,10 @@ notes' reading of the netlists, not a reading made here), Atari's Jaguar Console
 Notes (1995: the controller ports and what plugs into them), and what the console's own programs do
 when run: the boot ROM, the CD unit's ROM, retail cartridges and discs. A program that only works
 one way is taken as evidence of how the hardware behaves, and each entry that leans on one says so.
-One console has been timed: a developer's NTSC Jaguar ran a set of bus probes (68000 loops, blits
-and RISC loops, timed by VC) in December 2026, and `tools/hwtime.c` runs the same probes here
-beside its figures (56).
+One developer has timed two probe programs on an NTSC Jaguar: a set of bus probes (68000 loops,
+blits and RISC loops, timed by VC) that `tools/hwtime.c` runs here beside the console's figures,
+and a program that times the 68000, the DSP and the blitter under the object processor's loads
+with Jerry's timer, which runs here as it is (56).
 
 ## Where a source was not followed
 
@@ -101,20 +102,30 @@ beside its figures (56).
     in the chip's own RAM, a jump taken among them, in seven ticks (56), and so does the code; with
     the netlist notes' earlier figures (two ticks for an ALU result, three for a load) it took ten.
     A load or store outside the chip takes 9 or 6 ticks, and first gets the bus from the 68000: the
-    rest of the 68000's cycle under way, 8 ticks to hand the bus over if the 68000 has had it since,
-    and the 68000 held 7 ticks (from the graphics processor) or 28 (from the DSP) if it wants the
-    bus back in that time. The DSP's bus is sixteen bits wide: 6 ticks more a transfer, two for a
-    long. These were fitted to a console's times for a loop of loads from RAM run beside a 68000
-    loop (56), and come within 2% for the graphics processor and 5% for the DSP. Both processors
-    reading RAM at once is not modelled beyond each waiting for the 68000: on the console the
-    graphics processor then gets half the turns it gets here, so they also hold each other off.
-    Where the 68000 is in an interrupt routine (53) the graphics processor still takes the bus from
-    it here. A load or store to the RAM also waits out the rest of the object processor's time on
-    the line if it falls in it (19), and opens its row if the last access to the RAM by any part
-    left another one open (7), which every access after the object processor's time does. The two
-    RISC processors' accesses are counted in the order they are run, which in Balanced and Exact is
-    not the order of their clocks to the tick. The high long register being overwritten by any
-    outside load (one of Tom's listed faults) is not modelled.
+    rest of the 68000's cycle under way, and, if the 68000 has had the bus since, 8 ticks to hand it
+    over and the 68000 held 7 ticks (from the graphics processor) or 28 (from the DSP) when it wants
+    the bus back in that time. These were fitted to a console's times for a loop of loads from RAM
+    run beside a 68000 loop in the cartridge (56), with the DSP, whose bus is sixteen bits wide,
+    taking 6 ticks more a transfer, two for a long, and come within 2% for the graphics processor
+    and 5% for the DSP. The second probe program has the DSP read RAM eight times running while the
+    68000 runs in RAM: 17.5 ticks a read on the console, against 40.6 in the first program, the
+    DSP's instructions otherwise alike. With the hand-over and transfers charged there too, they
+    took 39 ticks here; so the DSP's hand-over and transfers are charged only after a cycle of the
+    68000's to the cartridge, and there a read takes 19, the 68000's time beside it within 3%. Why
+    the cartridge matters is not known (its cycles are longer, 18 ticks to the RAM's 10, but that
+    alone doesn't make the difference); the rule only covers both programs. The second program has
+    no figures for the graphics processor, which keeps the first program's rule. With the DSP's
+    reads cheaper, a cartridge's demo whose pace is known from a filmed console (4.0 fields a
+    picture) goes from 3.7 to 3.55; it has both processors reading RAM at once, which is not
+    modelled beyond each waiting for the 68000: on the console the graphics processor then gets half
+    the turns it gets here, so they also hold each other off. Where the 68000 is in an interrupt
+    routine (53) the graphics processor still takes the bus from it here. A load or store to the RAM
+    also waits out the rest of the object processor's time on the line if it falls in it (19), and
+    opens its row if the last access to the RAM by any part left another one open (7), which every
+    access after the object processor's time does. The two RISC processors' accesses are counted in
+    the order they are run, which in Balanced and Exact is not the order of their clocks to the
+    tick. The high long register being overwritten by any outside load (one of Tom's listed faults)
+    is not modelled.
 12. **MMULT** takes its row from register bank 1 whichever bank is in use, reads its coefficients
     from the low 4K of the chip's RAM, and takes two operands from each register low half first.
     The order of the halves is a guess.
@@ -181,8 +192,14 @@ beside its figures (56).
     68000's vectors and round them for the whole of every line, the 68000 got a twentieth of the
     bus, and the games showed no picture or stopped as soon as anything else took the bus from it.
     The RAM's refresh (55) done in a line the object processor has whole is done inside its time:
-    the two take no more than the line. Timed on a console (56), a 320x200 bitmap of 8-bit pixels
-    shown costs the 68000 1.4 times what it costs here: three ticks a phrase is short.
+    the two take no more than the line. A phrase of a bitmap's data takes 4 ticks: both probe
+    programs (56) have a 320x200 bitmap of 8-bit pixels cost the 68000 that much a phrase (3,
+    before, made it 0.7 of the console's cost), and it is how long the manual gives the object
+    processor to write the phrase's eight pixels into the line buffer, two a tick. Bitmaps of other
+    depths were not timed, nor is it known whether the bus is held while pixels are written or only
+    while phrases are read, so 4 is taken for every phrase. With three such bitmaps on the same
+    lines the second program stops on the console, its 68000 given no time at all (more than the
+    object processor can do in a line, by its author); here it goes on.
 20. **Jerry's timers** stop for a period under 16 ticks, and Tom's programmable timer never runs
     faster than that. This keeps a wrongly set timer from taking all of the time; the real limit is
     not known here.
@@ -541,3 +558,14 @@ does (`src/jerry.c`, from `charTime` to `uartStatus`):
     of RAM loads run together (11), blits of lines a phrase wide (7), and the empty blit, which here
     takes a fifth of the console's time: there it is mostly the probe program's own C code, so the
     probes can't tell how much of it the blitter takes.
+
+    The second program (github.com/slaapliedje/jaguar-hw-probe, GPL; the console's EEPROM save is in
+    its results) is built with the Jaguar SDK's own compiler and runs here unchanged, its results
+    read from the EEPROM by its own decoder. It times with Jerry's timer (two ticks a count), under
+    five loads in turn: no bitmap, one, two and three 320x200 8-bit bitmaps, and the blitter
+    filling. In Exact, against the console: the 68000's loops a frame with none, one and two bitmaps
+    3446, 3154 and 2875 against 3389, 3090 and 2786; the DSP's eight reads of RAM in an interrupt
+    77, 86 and 100 counts against 70, 76 and 82 (11); a 320x100 fill 6609 against 6565, a copy 23804
+    against 26424 (10% short, as in the probes above); the frame and the sound interrupts' rate the
+    same. Not matched: three bitmaps (19), and the sound interrupt's spacing, which on the console
+    spreads by 12% with one bitmap and 23% with two as the bus holds its entry up, and here by 2%.

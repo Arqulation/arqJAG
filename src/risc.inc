@@ -285,12 +285,14 @@ static inline bool RISC_NAME(InRam)(u32 a) {
 
 // The address goes out as its low 24 bits, and the chip's own space is told from those (the netlist
 // notes): a program may reach its own registers with the top bits set.
-// The bus taken from whoever has it (jagCpuBus): the 68000's cycle under way waited for, and the bus
-// handed over if the 68000 has had it since this processor last did.
+// The bus taken from whoever has it (jagCpuBus): the 68000's cycle under way waited for, and, if the
+// 68000 has had the bus since this processor last did, the bus handed over and the 68000 losing time
+// to it. The DSP's handing over, and its sixteen-bit transfers (a long in two), cost only after a
+// cycle of the 68000's to the cartridge (docs/OPEN-QUESTIONS.md, 11); the graphics processor's always.
 static inline u32 RISC_NAME(TakeBus)(u32 size) {
-	u32 const wait = jagCpuBus(RISC_DSP, CHIP.clock, &CHIP.busSince, RISC_T_HAND, RISC_T_CHARGE);
-	// The DSP's bus is sixteen bits wide: a long goes in two transfers, each slower than Tom's own.
-	return RISC_DSP ? wait + (size == 2 ? 2 : 1) * RISC_T_TRANSFER : wait;
+	u32 const transfers = RISC_DSP ? (size == 2 ? 2 : 1) * RISC_T_TRANSFER : 0;
+	return jagCpuBus(RISC_DSP, CHIP.clock, &CHIP.busSince, RISC_DSP ? 0 : RISC_T_HAND, RISC_DSP ? RISC_T_HAND : 0,
+		transfers, RISC_T_CHARGE);
 }
 
 static NOINLINE u32 RISC_NAME(LoadOut)(u32 a, u32 size) {
