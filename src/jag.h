@@ -80,6 +80,8 @@ struct Tom {
 	// processors below it wait out (tomBusWait).
 	u64 opStart;
 	u32 opBus;
+	u32 refOwed;  // the RAM's refresh: ticks since the last were done (refreshes)
+	u8 vLatch;    // a display line (tomHalfLine)
 };
 
 struct Blitter {
@@ -177,6 +179,8 @@ struct Butch {
 // docs/OPEN-QUESTIONS.md, 49).
 enum { FINE_QUANTUM = 64, FINE_STRETCH = 4096 };
 
+enum { JAG_CPU_LOG = 256 };
+
 struct Jaguar {
 	u64 now;                  // the time every part has reached
 	u64 event[EV_COUNT];      // when each next comes
@@ -203,6 +207,12 @@ struct Jaguar {
 		// since; blitFrom is where it was held from, and an interrupt lets it go on from there.
 		u64 blitFrom;
 		u8 held;
+		// Its bus cycles, the last JAG_CPU_LOG of busCount: where each began and ended, for another
+		// master wanting the bus at a time the 68000 may have had it (jagCpuBus). row: the RAM's row its
+		// own accesses left open.
+		u64 busFrom[JAG_CPU_LOG], busTo[JAG_CPU_LOG];
+		u64 busCount;
+		u32 row;
 	} cpu;
 	struct Risc gpu, dsp;
 	struct Tom tom;
@@ -290,6 +300,11 @@ void jagWrite32(u32 address, u32 data, int who);
 void jagSchedule(int event, u64 when);
 // The 68000 held off the bus for this many ticks.
 void jagStall(u32 ticks);
+// Another master (who: the graphics processor 0, the DSP 1) wanting the bus at when, which it last had
+// until *since: the ticks it waits for the 68000's cycle under way, and hand more for the bus to be
+// handed over when the 68000 has had it since; the 68000, wanting it again in that time, is held up
+// charge ticks. *since is set to when the master has it.
+u32 jagCpuBus(int who, u64 when, u64* since, u32 hand, u32 charge);
 // The RAM's rows: a row is 2K, one open at a time; opening another costs 3, 5 or 7 ticks more than the
 // two of a cycle on the open one, by the DRAM speed in MEMCON1's bits 5 and 6 (docs/OPEN-QUESTIONS.md, 7).
 enum { JAG_DRAM_ROW_SHIFT = 11 };

@@ -35,7 +35,11 @@ struct Risc {
 	// at a long's low address, and the long a pair's first read brought, each with the long's address
 	// (0: none).
 	u32 busHold, busHoldAt, busRead, busReadAt;
+	// What the last instruction left in the pipeline for the next (RISC_PEND_...): after all a wait's
+	// round compares (Probe), as only the round's first instruction waits on it.
+	u32 pend;
 	u64 clock;       // the time it has reached, in system clock ticks
+	u64 busSince;    // when its last access outside ended (jagCpuBus)
 };
 
 enum {

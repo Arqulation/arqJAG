@@ -43,6 +43,26 @@ static NOINLINE void cpuSync(u32 a) {
 
 enum { CPU_RAM_WAIT = 2 };
 
+// A cycle noted for the others (jagCpuBus): it began eight ticks before the access (M68K_WAIT) and ends now.
+static inline void cpuBusNote(u64 from) {
+	u32 const i = (u32) (jag.cpu.busCount++ % JAG_CPU_LOG);
+	jag.cpu.busFrom[i] = from;
+	jag.cpu.busTo[i] = jag.cpu.clock;
+}
+
+// The RAM: a cycle on the row open, or opening another (the memory's cycle 2 ticks more by MEMCON1's
+// DRAM speed, and the 68000 sees the acknowledge at its next odd tick: see above).
+static inline void cpuRamWait(u32 a) {
+	u32 const row = jagDramRow(a);
+	if (LIKELY(row == jag.cpu.row)) {
+		jag.cpu.clock += CPU_RAM_WAIT;
+		return;
+	}
+	jag.cpu.row = row;
+	u32 const m = CPU_RAM_WAIT + jagDramOpen();
+	jag.cpu.clock += m + (m & 1);
+}
+
 // ROM is a cartridge or the boot ROM; MEMCON1's bits 3 and 4 give it 10, 8, 6 or 5 ticks, and bit 7 two.
 static inline u32 cpuRomWait(void) {
 	static const u8 wait[4] = { 10, 8, 6, 6 };
@@ -57,8 +77,10 @@ static NOINLINE void cpuIoWait(void) {
 }
 
 static inline u16 cpuRead(u32 a) {
+	u64 const from = jag.cpu.clock - 8;
 	if (LIKELY(a < JAG_RAM_SIZE)) {
-		jag.cpu.clock += CPU_RAM_WAIT;
+		cpuRamWait(a);
+		cpuBusNote(from);
 		return ramRead16(a);
 	}
 	if (a >= 0xf00000) {
@@ -67,20 +89,37 @@ static inline u16 cpuRead(u32 a) {
 			cpuIoWait();
 		}
 	} else {
-		jag.cpu.clock += a < 0x800000 ? CPU_RAM_WAIT : cpuRomWait();
+		if (a < 0x800000) {
+			cpuRamWait(a);
+		} else {
+			jag.cpu.clock += cpuRomWait();
+		}
+		cpuBusNote(from);
 		// The cartridge, where most programs run, read here as jagRead16 reads it.
 		u32 const c = a & 0xfffffe;
 		if (c >= 0x800000 && c < 0xdfff00 && !jag.cd.slot) {
 			u32 const at = (c - 0x800000) & jagRomMask;
 			return at < jagRomSize ? (u16) (jagRom[at] << 8 | jagRom[at + 1]) : 0xffff;
 		}
+		return jagRead16(a, WHO_M68K);
 	}
+	cpuBusNote(from);
 	return jagRead16(a, WHO_M68K);
 }
 
+// A write's data strobes come a clock after its address strobe, and the RAM's cycle waits for them
+// (a console's 68000 writes RAM 2 ticks a word slower than it reads it). A peripheral's cycle, which
+// MEMCON1 times from the address strobe, is taken not to: with it, the sound program four cartridge
+// images share starts its processor where its first interrupt finds its registers unset
+// (docs/OPEN-QUESTIONS.md, 28).
+enum { CPU_WRITE_WAIT = 2 };
+
 static inline void cpuWrite(unsigned upper, unsigned lower, u32 a, u16 v) {
+	u64 const from = jag.cpu.clock - 8;
 	if (LIKELY(a < JAG_RAM_SIZE)) {
-		jag.cpu.clock += CPU_RAM_WAIT;
+		jag.cpu.clock += CPU_WRITE_WAIT;
+		cpuRamWait(a);
+		cpuBusNote(from);
 		u8* p = &jag.ram[a & ~1u];
 		if (upper) {
 			p[0] = (u8) (v >> 8);
@@ -95,9 +134,13 @@ static inline void cpuWrite(unsigned upper, unsigned lower, u32 a, u16 v) {
 		if (a >= 0xf10000) {
 			cpuIoWait();
 		}
+	} else if (a < 0x800000) {
+		jag.cpu.clock += CPU_WRITE_WAIT;
+		cpuRamWait(a);
 	} else {
-		jag.cpu.clock += a < 0x800000 ? CPU_RAM_WAIT : cpuRomWait();
+		jag.cpu.clock += cpuRomWait();
 	}
+	cpuBusNote(from);
 	jagWrite16m(a, v, (u16) ((upper ? 0xff00 : 0) | (lower ? 0x00ff : 0)), WHO_M68K);
 	// Fast: a write to either RISC processor starts or lengthens a stretch of short turns, and when
 	// one isn't already running ends the 68000's turn here (jagRunFrame).

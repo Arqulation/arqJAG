@@ -492,7 +492,10 @@ static inline ALWAYS_INLINE void blitAs(int who, u32 const cmd) {
 	}
 	// What a step of the inner loop costs: two ticks (a memory cycle on a page of the RAM already open)
 	// for its write and for each of its reads.
-	u32 const cycle = 2 + 2 * (!!(cmd & SRCEN) + !!(cmd & DSTEN) + !!(cmd & SRCENZ) + !!(cmd & DSTENZ) + !!(cmd & DSTWRZ));
+	// A step's cycles: the write, each read, and (the manual) a tick to turn the bus round from reading
+	// to writing.
+	u32 const reads = !!(cmd & SRCEN) + !!(cmd & DSTEN) + !!(cmd & SRCENZ) + !!(cmd & DSTENZ);
+	u32 const cycle = 2 + 2 * (reads + !!(cmd & DSTWRZ)) + (reads != 0);
 	// The 2x picture: a pixel copied as it is (or shaded) from a source A1 walks is recorded with where
 	// A1 stood, and any other pixel the blitter writes is forgotten.
 	bool const hi = UNLIKELY(hiRec != NULL) && (dst->depth == 3 || dst->depth == 4);

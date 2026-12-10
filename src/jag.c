@@ -57,6 +57,44 @@ void jagStall(u32 ticks) {
 	jag.cpu.clock += ticks;
 }
 
+// Where each processor's last look in the log ended: its next is at a time a little later, so the
+// cycle it wants is found from there in a step or two. Only a place to start: what is found doesn't
+// depend on it.
+static u64 jagCpuBusAt[2];
+
+u32 jagCpuBus(int who, u64 when, u64* since, u32 hand, u32 charge) {
+	u64 const n = jag.cpu.busCount, first = n > JAG_CPU_LOG ? n - JAG_CPU_LOG : 0;
+	// The first cycle that begins after when.
+	u64 lo = jagCpuBusAt[who];
+	lo = lo < first ? first : lo > n ? n : lo;
+	if (lo < n && jag.cpu.busFrom[lo % JAG_CPU_LOG] <= when) {
+		do {
+			lo++;
+		} while (lo < n && jag.cpu.busFrom[lo % JAG_CPU_LOG] <= when);
+	} else {
+		while (lo > first && jag.cpu.busFrom[(lo - 1) % JAG_CPU_LOG] > when) {
+			lo--;
+		}
+	}
+	jagCpuBusAt[who] = lo;
+	u32 wait = 0;
+	if (lo > first) {
+		u64 const to = jag.cpu.busTo[(lo - 1) % JAG_CPU_LOG];
+		if (to > when) {
+			wait = (u32) (to - when);
+		}
+		if (to > *since) {
+			wait += hand;
+			bool const wants = lo < n ? jag.cpu.busFrom[lo % JAG_CPU_LOG] < when + wait + charge : !jag.cpu.m68k.r.stop;
+			if (wants) {
+				jagStall(charge);
+			}
+		}
+	}
+	*since = when + wait;
+	return wait;
+}
+
 u64 jagTime(int who) {
 	switch (who) {
 	case WHO_M68K: return jag.cpu.clock;

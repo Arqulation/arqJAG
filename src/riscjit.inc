@@ -82,6 +82,8 @@ struct RISC_NAME(JitCtx) {
 	u32 ticks;  // of the native instructions so far
 	bool mac;   // the interpreter's "last was IMULTN or IMACN" may be set
 	bool slot;  // the instruction after a jump: the block ends after it whatever it stores
+	bool issued;  // an instruction begun: pend is what the last left (Pend), stored when the block is left
+	u32 pend;
 };
 
 #define JX struct RISC_NAME(JitCtx)
@@ -251,10 +253,87 @@ static void RISC_NAME(JitPc)(JX* x, u32 after) {
 	a64_str_w(&x->e, 10, XS, OFF(pc));
 }
 
+// What the last instruction begun left for the next, stored for the block after or the interpreter.
+static void RISC_NAME(JitPend)(JX* x) {
+	if (x->issued) {
+		a64_mov_w_imm(&x->e, 10, x->pend);
+		a64_str_w(&x->e, 10, XS, OFF(pend));
+	}
+}
+
+// An instruction begun: its wait in the pipeline, known here after another of the block's, and worked
+// out as the block runs for its first (Stall's tests on what the last left, for the registers and flags
+// this one reads): two ticks for a register it reads being loaded, else one for any of the rest.
+static void RISC_NAME(JitIssue)(JX* x, u32 op) {
+	struct A64* e = &x->e;
+	if (x->issued) {
+		x->ticks += RISC_NAME(Stall)(x->pend, op);
+	} else {
+		u32 const uses = RISC_NAME(Uses)[op >> 10];
+		u32 reads[4], count = 0;
+		if (uses & RISC_RN) {
+			reads[count++] = (op & 31) + 1;
+		}
+		if (uses & RISC_RM) {
+			reads[count++] = (op >> 5 & 31) + 1;
+		}
+		if (uses & RISC_R14) {
+			reads[count++] = 15;
+		}
+		if (uses & RISC_R15) {
+			reads[count++] = 16;
+		}
+		bool const flags = (uses & RISC_USEF) || ((uses & RISC_JMP) && (op & 31)), mem = uses & RISC_MEM;
+		if (count || flags || mem) {
+			a64ins *two[4], *one[3];
+			u32 ones = 0;
+			a64_ldr_w(e, 10, XS, OFF(pend));
+			if (count) {
+				a64_ubfm_w(e, 11, 10, 8, 13);
+				for (u32 i = 0; i < count; i++) {
+					a64_cmp_w_imm(e, 11, reads[i]);
+					two[i] = a64_bcond(e, A64_EQ);
+				}
+				a64_and_w_imm(e, 11, 10, 63);
+				if (count >= 2) {
+					one[ones++] = a64_cbnz_w(e, 11);
+				} else {
+					a64_cmp_w_imm(e, 11, reads[0]);
+					one[ones++] = a64_bcond(e, A64_EQ);
+				}
+			}
+			if (flags) {
+				one[ones++] = a64_tbnz(e, 10, 16);
+			}
+			if (mem) {
+				one[ones++] = a64_tbnz(e, 10, 17);
+			}
+			a64ins* const none = a64_b(e);
+			for (u32 i = 0; i < count; i++) {
+				a64_patch(two[i], e->p);
+			}
+			a64_mov_w_imm(e, 11, 2);
+			a64ins* const join = a64_b(e);
+			for (u32 i = 0; i < ones; i++) {
+				a64_patch(one[i], e->p);
+			}
+			a64_mov_w_imm(e, 11, 1);
+			a64_patch(join, e->p);
+			a64_ldr_x(e, 10, XS, OFF(clock));
+			a64_add_x(e, 10, 10, 11);
+			a64_str_x(e, 10, XS, OFF(clock));
+			a64_patch(none, e->p);
+		}
+	}
+	x->issued = true;
+	x->pend = RISC_NAME(Pend)(op);
+}
+
 // The block left: the clock moved on by the native instructions' ticks and extra. The PC is set to pc,
 // or with keep left as it is (a called function has set it).
 static void RISC_NAME(JitLeave)(JX* x, u32 pc, u32 extra, bool keep) {
 	struct A64* e = &x->e;
+	RISC_NAME(JitPend)(x);
 	if (!keep) {
 		a64_mov_w_imm(e, 9, pc);
 		a64_str_w(e, 9, XS, OFF(pc));
@@ -794,6 +873,7 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 		}
 		reach = pc + 2 * words > reach ? pc + 2 * words : reach;
 		if (code != 52 && code != 53) {
+			RISC_NAME(JitIssue)(&x, op);
 			RISC_NAME(JitInstruction)(&x, op, pc, imm, words);
 			pc += 2 * words;
 			continue;
@@ -816,6 +896,8 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 			a64_str_w(e, WZR, XS, OFF(mac));
 			x.mac = false;
 		}
+		RISC_NAME(JitIssue)(&x, op);
+		u32 const jumpPend = x.pend;
 		x.ticks += RISC_T_PLAIN;
 		a64_mov_w_imm(e, XT, 1);
 		if (cc & 3) {
@@ -852,11 +934,13 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 		bool const pair = slotCode == 52 || slotCode == 53;
 		u32 const before = x.ticks;
 		x.slot = true;
+		RISC_NAME(JitIssue)(&x, slot);
 		if (pair) {
 			x.ticks += RISC_T_PLAIN;
 		} else {
 			RISC_NAME(JitInstruction)(&x, slot, slotAt, slotImm, slotWords);
 		}
+		RISC_NAME(JitPend)(&x);
 		a64ins* const not = a64_cbz_w(e, XT);
 		// Taken. Flags the instruction after it stored are in force from the target on.
 		if ((slotCode >= 45 && slotCode <= 50) || slotCode == 60 || slotCode == 61) {
@@ -881,6 +965,8 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 		}
 		if (pair) {
 			x.ticks = before;
+			x.pend = jumpPend;
+			RISC_NAME(JitPend)(&x);
 			pc = slotAt;
 			ended = true;
 			continue;
@@ -892,6 +978,7 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 		return false;
 	}
 	// The end of the run: on into the block after it.
+	RISC_NAME(JitPend)(&x);
 	a64_mov_w_imm(e, 9, pc);
 	a64_str_w(e, 9, XS, OFF(pc));
 	a64_ldr_x(e, 9, XS, OFF(clock));
@@ -975,9 +1062,8 @@ static inline bool RISC_NAME(Takeable)(void) {
 // came back (NoteFailed says whether what it read was all noted), else 0. The RAM's open row and the end
 // of a blit its reads went in between (jagRamTurn) are put back as well.
 static NOINLINE u64 RISC_NAME(Probe)(void) {
-	size_t const compared = offsetof(struct Risc, clock);
 	u32 const at = CHIP.pc, exit = RISC_NAME(Exit), row = jag.dramRow;
-	u64 const blitEnd = jag.blit.busyUntil;
+	u64 const blitEnd = jag.blit.busyUntil, cpuClock = jag.cpu.clock;
 	bool back = false;
 	memcpy(&RISC_NAME(Seen), &CHIP, sizeof(CHIP));
 	RISC_NAME(WaitReads) = 0;
@@ -995,16 +1081,22 @@ static NOINLINE u64 RISC_NAME(Probe)(void) {
 		if (RISC_NAME(Outside) || RISC_NAME(Exit) || CHIP.fw) {
 			break;
 		}
-		if (CHIP.pc == at && !memcmp(&CHIP, &RISC_NAME(Seen), compared)) {
+		// Back as it was but for what the code before the loop left in the pipeline, which only the
+		// first instruction waits on: a round after this one begins as this one ends.
+		if (CHIP.pc == at && !memcmp(&CHIP, &RISC_NAME(Seen), offsetof(struct Risc, pend))) {
 			back = true;
 			break;
 		}
 	}
 	RISC_NAME(Noting) = false;
-	u64 const round = back ? CHIP.clock - RISC_NAME(Seen).clock : 0;
+	u32 const first = RISC_NAME(Fetch)(at);
+	u64 const round = back ? CHIP.clock - RISC_NAME(Seen).clock - RISC_NAME(Stall)(RISC_NAME(Seen).pend, first) +
+								 RISC_NAME(Stall)(CHIP.pend, first)
+						   : 0;
 	memcpy(&CHIP, &RISC_NAME(Seen), sizeof(CHIP));
 	RISC_NAME(Exit) = exit;
 	jag.dramRow = row;
+	jag.cpu.clock = cpuClock;
 	if (jag.blit.busyUntil != blitEnd) {
 		jag.blit.busyUntil = blitEnd;
 		jagSchedule(EV_BLIT, blitEnd);

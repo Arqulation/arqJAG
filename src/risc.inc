@@ -18,15 +18,17 @@
 //   CpuInt()                   CTRL's bit 1 written: the 68000 interrupted
 // It gets Power, Run, Interrupt, RegRead, RegWrite, RamRead, RamWrite and Exec.
 //
-// Time: each instruction moves CHIP.clock on by the ticks below. The manual gives no table of them; these
-// follow its pipeline's description (an instruction that writes a register holds the write-back stage
-// for a second tick, a taken jump refills the pipeline, the divider takes sixteen ticks of its own).
+// Time: each instruction moves CHIP.clock on by the ticks below, and by what it waits for in the
+// pipeline (Stall). The manual's pipeline and the netlist notes: one tick an instruction; a taken jump
+// refills the pipeline; an indexed load works its address out first and an indexed store reads it a
+// tick late; the divider takes sixteen ticks of its own; a console runs a four-instruction loop in
+// its own RAM (a jump taken among them) in seven.
 enum {
 	RISC_T_PLAIN = 1,      // nothing written back
-	RISC_T_WRITE = 2,      // a register written
+	RISC_T_WRITE = 1,      // a register written
 	RISC_T_MOVEI = 3,
-	RISC_T_LOAD = 3,       // from local RAM
-	RISC_T_STORE = 2,
+	RISC_T_LOAD = 1,       // from local RAM
+	RISC_T_STORE = 1,
 	RISC_T_EXT_LOAD = 9,   // from the bus outside
 	RISC_T_EXT_STORE = 6,
 	RISC_T_JUMP = 2,       // more, when a JUMP is taken
@@ -34,6 +36,72 @@ enum {
 	RISC_T_DIV = 18,
 	RISC_T_INTERRUPT = 6,
 };
+
+// The pipeline's interlocks (the manual's and the netlist notes' scoreboard, one instruction deep).
+// What each instruction does with registers: reads n, m, R14 or R15; writes n in the write-back stage,
+// or loads it; is a load or store; sets or uses the flags; is a jump (using the flags when it has a
+// condition).
+enum {
+	RISC_RN = 1, RISC_RM = 2, RISC_R14 = 4, RISC_R15 = 8, RISC_WB = 16, RISC_LD = 32, RISC_MEM = 64, RISC_SETF = 128,
+	RISC_USEF = 256, RISC_JMP = 512,
+	RISC_ALU2 = RISC_RN | RISC_RM | RISC_WB | RISC_SETF, RISC_ALU1 = RISC_RN | RISC_WB | RISC_SETF,
+};
+static const u16 RISC_NAME(Uses)[64] = {
+	RISC_ALU2, RISC_ALU2 | RISC_USEF, RISC_ALU1, RISC_RN | RISC_WB, RISC_ALU2, RISC_ALU2 | RISC_USEF, RISC_ALU1,
+	RISC_RN | RISC_WB, RISC_ALU1, RISC_ALU2, RISC_ALU2, RISC_ALU2, RISC_ALU1, RISC_RN | RISC_SETF, RISC_ALU1, RISC_ALU1,
+	// 16: MULT, IMULT, IMULTN, RESMAC, IMACN, DIV, ABS, SH, SHLQ, SHRQ, SHA, SHARQ, ROR, RORQ, CMP, CMPQ
+	RISC_ALU2, RISC_ALU2, RISC_RN | RISC_RM | RISC_SETF, RISC_WB, RISC_RN | RISC_RM, RISC_RN | RISC_RM | RISC_WB, RISC_ALU1,
+	RISC_ALU2, RISC_ALU1, RISC_ALU1, RISC_ALU2, RISC_ALU1, RISC_ALU2, RISC_ALU1, RISC_RN | RISC_RM | RISC_SETF,
+	RISC_RN | RISC_SETF,
+	// 32: SAT8 or SUBQMOD, SAT16 or SAT16S, MOVE, MOVEQ, MOVETA, MOVEFA, MOVEI, LOADB, LOADW, LOAD, LOADP or SAT32S,
+	// LOAD (R14+n), LOAD (R15+n), STOREB, STOREW, STORE
+	RISC_ALU1, RISC_ALU1, RISC_RM | RISC_WB, RISC_WB, RISC_RM, RISC_WB, RISC_WB, RISC_RM | RISC_LD | RISC_MEM,
+	RISC_RM | RISC_LD | RISC_MEM, RISC_RM | RISC_LD | RISC_MEM, RISC_DSP ? RISC_ALU1 : RISC_RM | RISC_LD | RISC_MEM,
+	RISC_R14 | RISC_LD | RISC_MEM, RISC_R15 | RISC_LD | RISC_MEM, RISC_RN | RISC_RM | RISC_MEM, RISC_RN | RISC_RM | RISC_MEM,
+	RISC_RN | RISC_RM | RISC_MEM,
+	// 48: STOREP or MIRROR, STORE (R14+n), STORE (R15+n), MOVE PC, JUMP, JR, MMULT, MTOI, NORMI, NOP,
+	// LOAD (R14+Rm), LOAD (R15+Rm), STORE (R14+Rm), STORE (R15+Rm), SAT24, PACK or ADDQMOD
+	RISC_DSP ? RISC_ALU1 : RISC_RN | RISC_RM | RISC_MEM, RISC_RN | RISC_R14 | RISC_MEM, RISC_RN | RISC_R15 | RISC_MEM, RISC_WB,
+	RISC_RM | RISC_JMP, RISC_JMP, RISC_WB | RISC_SETF, RISC_RM | RISC_WB | RISC_SETF, RISC_RM | RISC_WB | RISC_SETF, 0,
+	RISC_RM | RISC_R14 | RISC_LD | RISC_MEM, RISC_RM | RISC_R15 | RISC_LD | RISC_MEM, RISC_RN | RISC_RM | RISC_R14 | RISC_MEM,
+	RISC_RN | RISC_RM | RISC_R15 | RISC_MEM, RISC_ALU1, RISC_DSP ? RISC_ALU1 : RISC_RN | RISC_WB,
+};
+// What an instruction leaves for the next: the register it writes back + 1, the one it loads + 1 (at
+// bit 8), whether it set the flags, whether it was a load or store.
+enum { RISC_PEND_FLAGS = 1 << 16, RISC_PEND_MEM = 1 << 17 };
+static inline u32 RISC_NAME(Pend)(u32 op) {
+	u32 const uses = RISC_NAME(Uses)[op >> 10], n = (op & 31) + 1;
+	return (uses & RISC_WB ? n : 0) | (uses & RISC_LD ? n << 8 : 0) | (uses & RISC_SETF ? RISC_PEND_FLAGS : 0) |
+		(uses & RISC_MEM ? RISC_PEND_MEM : 0);
+}
+// The ticks op waits after the instruction that left pend: two for a register being loaded; one for a
+// register being written back, or for the write-back taking a port when op reads two registers
+// (neither the one written); one for flags just set, used by a conditional jump, ADDC or SUBC; one for
+// a load or store after a load or store.
+static inline u32 RISC_NAME(Stall)(u32 pend, u32 op) {
+	if (!pend) {
+		return 0;
+	}
+	u32 const uses = RISC_NAME(Uses)[op >> 10], n = (op & 31) + 1, m = (op >> 5 & 31) + 1;
+	u32 const ld = pend >> 8 & 63, wb = pend & 63;
+	bool const readN = uses & RISC_RN, readM = uses & RISC_RM, read14 = uses & RISC_R14, read15 = uses & RISC_R15;
+	if (ld && ((readN && ld == n) || (readM && ld == m) || (read14 && ld == 15) || (read15 && ld == 16))) {
+		return 2;
+	}
+	if (wb && ((readN && wb == n) || (readM && wb == m) || (read14 && wb == 15) || (read15 && wb == 16) ||
+				  readN + readM + read14 + read15 >= 2)) {
+		return 1;
+	}
+	if ((pend & RISC_PEND_FLAGS) && ((uses & RISC_USEF) || ((uses & RISC_JMP) && (op & 31)))) {
+		return 1;
+	}
+	return (pend & RISC_PEND_MEM) && (uses & RISC_MEM) ? 1 : 0;
+}
+// An instruction begun: its wait in the pipeline, and what it leaves for the next.
+static inline void RISC_NAME(Issue)(u32 op) {
+	CHIP.clock += RISC_NAME(Stall)(CHIP.pend, op);
+	CHIP.pend = RISC_NAME(Pend)(op);
+}
 
 #define REG(n) CHIP.r[CHIP.bank + (n)]
 #define ALT(n) CHIP.r[(CHIP.bank ^ 32) + (n)]
@@ -217,6 +285,14 @@ static inline bool RISC_NAME(InRam)(u32 a) {
 
 // The address goes out as its low 24 bits, and the chip's own space is told from those (the netlist
 // notes): a program may reach its own registers with the top bits set.
+// The bus taken from whoever has it (jagCpuBus): the 68000's cycle under way waited for, and the bus
+// handed over if the 68000 has had it since this processor last did.
+static inline u32 RISC_NAME(TakeBus)(u32 size) {
+	u32 const wait = jagCpuBus(RISC_DSP, CHIP.clock, &CHIP.busSince, RISC_T_HAND, RISC_T_CHARGE);
+	// The DSP's bus is sixteen bits wide: a long goes in two transfers, each slower than Tom's own.
+	return RISC_DSP ? wait + (size == 2 ? 2 : 1) * RISC_T_TRANSFER : wait;
+}
+
 static NOINLINE u32 RISC_NAME(LoadOut)(u32 a, u32 size) {
 	a &= 0xffffff;
 #if RISC_HAS_JIT
@@ -230,12 +306,13 @@ static NOINLINE u32 RISC_NAME(LoadOut)(u32 a, u32 size) {
 		RISC_NAME(Outside) = 1;
 		return RISC_NAME(LocalRead)(a & ~3u);
 	}
-	CHIP.clock += RISC_T_EXT_LOAD - RISC_T_LOAD;
+	CHIP.clock += RISC_NAME(TakeBus)(size) + RISC_T_EXT_LOAD - RISC_T_LOAD;
 	if (a >= 0x800000) {
 		RISC_NAME(Outside) = 1;
 	} else {
 		CHIP.clock += jagRamTurn(CHIP.clock, a);
 	}
+	CHIP.busSince = CHIP.clock;
 	// A long's address leaves out its low two bits, as a word's leaves out its low bit
 	// (docs/OPEN-QUESTIONS.md, 30).
 	return size == 0 ? RISC_EXT_READ8(a) : size == 1 ? RISC_EXT_READ16(a) : RISC_EXT_READ32(a & ~3u);
@@ -247,10 +324,11 @@ static NOINLINE void RISC_NAME(StoreOut)(u32 a, u32 v, u32 size) {
 		RISC_NAME(LocalWrite)(a & ~3u, v);
 		return;
 	}
-	CHIP.clock += RISC_T_EXT_STORE - RISC_T_STORE;
+	CHIP.clock += RISC_NAME(TakeBus)(size) + RISC_T_EXT_STORE - RISC_T_STORE;
 	if (a < 0x800000) {
 		CHIP.clock += jagRamTurn(CHIP.clock, a);
 	}
+	CHIP.busSince = CHIP.clock;
 	if (size == 0) {
 		RISC_EXT_WRITE8(a, (u8) v);
 	} else if (size == 1) {
@@ -786,6 +864,7 @@ void RISC_NAME(Exec)(u32 op) {
 static void RISC_NAME(Step)(void) {
 	u32 const op = RISC_NAME(Fetch)(CHIP.pc), code = op >> 10;
 	CHIP.pc += 2;
+	RISC_NAME(Issue)(op);
 	if (code == 52 || code == 53) {
 		CHIP.mac = 0;
 		CHIP.clock += RISC_T_PLAIN;
@@ -798,6 +877,7 @@ static void RISC_NAME(Step)(void) {
 			}
 			u32 const slot = RISC_NAME(Fetch)(CHIP.pc);
 			CHIP.pc += 2;
+			RISC_NAME(Issue)(slot);
 			RISC_NAME(Exec)(slot);
 			if (CHIP.fw) {
 				RISC_NAME(Commit)();
@@ -839,6 +919,7 @@ static inline bool RISC_NAME(TakeInterrupt)(void) {
 	CHIP.r[30] = RISC_RAM_BASE + which * 16;
 	CHIP.pc = CHIP.r[30];
 	CHIP.clock += RISC_T_INTERRUPT;
+	CHIP.pend = 0;
 	return true;
 }
 

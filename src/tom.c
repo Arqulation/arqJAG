@@ -636,22 +636,54 @@ static void opScaledHi(u64 p1, u64 p2, u32 data, u32 height, u32 next, u32 hscal
 static inline u32 halfLine(void);
 
 // The object processor's time on the line: the 68000 is held for it, and the processors below it on the
-// bus wait for it (tomBusWait).
+// bus wait for it (tomBusWait). With the refreshes it does no more than the line: those owed while a
+// list with no end has the whole line are done inside that time, as they are above it on the bus.
 static void opDone(u32 ticks) {
+	u32 const line = 2 * halfLine() - 8;
+	u32 const room = T.opBus < line ? line - T.opBus : 0;
+	ticks = ticks < room ? ticks : room;
 	T.opBus += ticks;
 	jagStall(ticks);
 }
 
+// The RAM's refresh: one is owed every 64 ticks times one more than MEMCON2's bits 8 to 11 (none at 0),
+// up to eight. Those owed are done together when the object processor reaches a stop object, or when
+// eight are owed; each takes 8, 7, 6 or 4 ticks by the DRAM speed, above every other master, and leaves
+// no row open (the netlist notes).
+static u32 refreshes(bool all) {
+	u32 const rate = T.reg[T_MEMCON2] >> 8 & 15;
+	if (!rate) {
+		return 0;
+	}
+	u32 const period = 64 * (rate + 1);
+	if (T.refOwed > 8 * period) {
+		T.refOwed = 8 * period;
+	}
+	u32 const n = T.refOwed / period;
+	if (!n || (!all && n < 8)) {
+		return 0;
+	}
+	T.refOwed -= n * period;
+	static const u8 each[4] = { 8, 7, 6, 4 };
+	jag.dramRow = ~0u;
+	return n * each[T.reg[T_MEMCON1] >> 5 & 3];
+}
+
 // The object processor goes down its list until a stop object, or until the line is over: a list with
-// no end (one that links back on itself, as a cartridge's is before it has made its own) takes the bus
-// for the whole line and no longer, and is begun again on the next.
+// no end (one that links back on itself) takes the bus for the whole line and no longer, and is begun
+// again on the next.
+// Its address counter holds bits 3 to 21 (the netlist, OB.NET): a link, or a step to the next phrase,
+// changes only those, and the top two bits stay as the list's pointer was written. A list begun in a
+// cartridge goes on in the cartridge: one that links to 2000 reads it at 802000, not in RAM.
 static void opRun(void) {
 	u32 const vc = T.opVc;
 	u32 const lineTicks = 2 * halfLine() - 8;
+	u32 const top = T.olp & 0xc00000;
 	u32 a = T.opAt, ticks = 0;
 	for (unsigned count = 0; count < 4096 && ticks < lineTicks; count++) {
 		u64 const p0 = opPhrase(a);
-		u32 const ypos = p0 >> 3 & 0x7ff, link = (u32) (p0 >> 24 & 0x7ffff) << 3;
+		u32 const ypos = p0 >> 3 & 0x7ff, link = top | (u32) (p0 >> 24 & 0x7ffff) << 3;
+		u32 const next = top | ((a + 8) & 0x3ffff8);
 		ticks += 3;
 		switch (p0 & 7) {
 		case 0:    // a bitmap
@@ -695,11 +727,11 @@ static void opRun(void) {
 		}
 		case 2:  // a graphics processor object: its interrupt, and a wait for the flag register
 			if (GPU_OBJECT_BY_LINE && ypos != vc && ypos != 0x7ff) {
-				a += 8;
+				a = next;
 				break;
 			}
 			T.ob = p0;
-			T.opAt = a + 8;
+			T.opAt = next;
 			T.opWaiting = 1;
 			gpuInterrupt(GPU_INT_OBJECT);
 			opDone(ticks < lineTicks ? ticks : lineTicks);
@@ -714,7 +746,7 @@ static void opRun(void) {
 			case 4: take = vc & 1; break;
 			default: take = false; break;
 			}
-			a = take ? link : a + 8;
+			a = take ? link : next;
 			break;
 		}
 		case 4:  // a stop object: the 68000 interrupted, if the object's bit 3 asks for it
@@ -723,7 +755,7 @@ static void opRun(void) {
 				tomInterrupt(INT_OBJECT);
 			}
 			T.opActive = 0;
-			opDone(ticks < lineTicks ? ticks : lineTicks);
+			opDone((ticks < lineTicks ? ticks : lineTicks) + refreshes(true));
 			return;
 		default:
 			T.opActive = 0;
@@ -1010,8 +1042,15 @@ static void startLine(void) {
 	T.lineOpen = 1;
 	T.opWaiting = 0;
 	T.opActive = 0;
-	// The display's lines: from VDB to VDE (which programs put past the last line, as Atari told them to).
-	T.lineActive = T.vc >= (T.reg[T_VDB] & 0x7ffu) && T.vc < (T.reg[T_VDE] & 0x7ffu);
+	T.refOwed += 2 * halfLine();
+	T.opStart = T.lineStart;
+	u32 const forced = refreshes(false);
+	if (forced) {
+		T.opBus = forced;
+		jagStall(forced);
+	}
+	// The display's lines: from VDB until VDE (tomHalfLine).
+	T.lineActive = T.vLatch;
 	if (!T.lineActive) {
 		return;
 	}
@@ -1059,6 +1098,14 @@ void tomHalfLine(void) {
 		// An odd count of half lines is an interlaced display: the fields take turns.
 		T.field = last & 1 ? 0 : T.field ^ 1;
 		wrapped = true;
+	}
+	// The display's lines are a latch (the netlist, VID.NET): set in half line VDB, cleared in half line
+	// VDE, and cleared only while the video is off. With VDE past the last line, as Atari told programs
+	// to put it, the display goes on into the next field's lines above VDB.
+	if (!(T.reg[T_VMODE] & 1)) {
+		T.vLatch = 0;
+	} else if (T.vLatch ? T.vc == (T.reg[T_VDE] & 0x7ffu) : T.vc == (T.reg[T_VDB] & 0x7ffu)) {
+		T.vLatch ^= 1;
 	}
 	// The video interrupt: in half line VI, when the horizontal count reaches HDE (the netlist notes).
 	if (T.vc == (T.reg[T_VI] & 0x7ff)) {

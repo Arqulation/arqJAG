@@ -58,6 +58,10 @@ static void gpuCpuInt(void) {
 	tomInterrupt(INT_GPU);
 }
 
+// The bus from the 68000: the ticks it takes to hand it over, and those the 68000 loses giving it up.
+#define RISC_T_HAND 8
+#define RISC_T_CHARGE 7
+#define RISC_T_TRANSFER 0
 #include "risc.inc"
 
 u16 gpuBusRead16(u32 a) {

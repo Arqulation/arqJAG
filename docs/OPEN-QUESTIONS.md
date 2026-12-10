@@ -12,7 +12,9 @@ notes' reading of the netlists, not a reading made here), Atari's Jaguar Console
 Notes (1995: the controller ports and what plugs into them), and what the console's own programs do
 when run: the boot ROM, the CD unit's ROM, retail cartridges and discs. A program that only works
 one way is taken as evidence of how the hardware behaves, and each entry that leans on one says so.
-No test was run on a real console.
+One console has been timed: a developer's NTSC Jaguar ran a set of bus probes (68000 loops, blits
+and RISC loops, timed by VC) in December 2026, and `tools/hwtime.c` runs the same probes here
+beside its figures (56).
 
 ## Where a source was not followed
 
@@ -48,25 +50,30 @@ No test was run on a real console.
 ## Where a choice was made with no source to settle it
 
 7. **How long a blit takes.** Two clock ticks for the write of each step of the inner loop and two
-   for each read (source, destination, the two Z reads, the Z write), four between lines; a step is
-   a pixel, or a phrase in phrase mode. Two ticks is the netlist notes' length of a memory cycle on
-   an open page of the RAM. Opening another page (a row of 2K) costs 3, 5 or 7 ticks more (the
-   manual), chosen by the DRAM speed in MEMCON1's bits 5 and 6 as the netlist notes have it; a blit
-   counts a row opened each time one of its accesses goes to another row than the last access did,
-   so a copy between two rows far apart opens both at every step. The object processor is above the
-   blitter on the bus: a blit is made longer by its share of each line (19) and by opening its row
-   again after it. A RISC processor at its normal priority is above a blit at normal priority and
-   goes in between two of its cycles (the netlist notes): each RAM access it makes while a blit is
-   under way makes the blit a cycle and a row opening longer. A blit with BUSHI set is not slowed
-   by them, and does not hold them off either, which the manual's order would have it do. The
-   loop's own states and the RAM's refresh are not counted. The blit's work is done whole when it is started, and nothing
-   sees it half done; for its time the blitter reads as busy, the 68000 (below it on the bus) is
-   stopped unless an interrupt has raised it above the blitter (53), and the graphics processor
-   (above it, by the manual's order of bus priority) goes on running, with the blitter's interrupt
-   at the end. A disc's program starts a blit from its
-   interrupt routine and has to be back in time for the CD unit's next interrupt; with the graphics
-   processor held for the blit it lost data. The public wireframe demo's own time bar, which clears
-   its screen with one long blit, stays off the picture at this rate and came onto it at three ticks.
+   for each read (source, destination, the two Z reads, the Z write), one more in a step that reads,
+   to turn the bus round from reading to writing (the manual), four between lines; a step is a
+   pixel, or a phrase in phrase mode. Two ticks is the netlist notes' length of a memory cycle on an
+   open page of the RAM. Opening another page (a row of 2K) costs 3, 5 or 7 ticks more (the manual),
+   chosen by the DRAM speed in MEMCON1's bits 5 and 6 as the netlist notes have it; a blit counts a
+   row opened each time one of its accesses goes to another row than the last access did, so a copy
+   between two rows far apart opens both at every step. The object processor is above the blitter on
+   the bus: a blit is made longer by its share of each line (19) and by opening its row again after
+   it. A RISC processor at its normal priority is above a blit at normal priority and goes in
+   between two of its cycles (the netlist notes): each RAM access it makes while a blit is under way
+   makes the blit a cycle and a row opening longer. A blit with BUSHI set is not slowed by them, and
+   does not hold them off either, which the manual's order would have it do. The RAM's refresh is
+   above it (55). The loop's own states are not counted. Timed on a console (56), fills and copies
+   of 320x100 and 64x64 pixels, 8 and 16 bits, take within 4% of the console's time once each side's
+   time for a blit with nothing to do (a fill of one pixel) is taken off; blits of lines a phrase
+   wide (8x100) take about twice the console's time beyond that, so the four ticks between lines are
+   likely too many. The blit's work is done whole when it is started, and nothing sees it half done;
+   for its time the blitter reads as busy, the 68000 (below it on the bus) is stopped unless an
+   interrupt has raised it above the blitter (53), and the graphics processor (above it, by the
+   manual's order of bus priority) goes on running, with the blitter's interrupt at the end. A
+   disc's program starts a blit from its interrupt routine and has to be back in time for the CD
+   unit's next interrupt; with the graphics processor held for the blit it lost data. The public
+   wireframe demo's own time bar, which clears its screen with one long blit, stays off the picture
+   at this rate and came onto it at three ticks.
 8. **The blitter's pointers.** When an address is made X is 16 unsigned bits and Y 12 unsigned
    bits, the higher ones ignored, as the manual has them (a clear done as one line of 64,000
    pixels needs X past 32,767). With clipping on, a pixel is outside for X or Y below zero as
@@ -84,17 +91,30 @@ No test was run on a real console.
 10. **ADDDSEL** adds the source to the destination as signed offsets, the intensity and each of a
     16-bit pixel's two colour fields stopping at their ends; **BCOMPEN** uses the lowest bit of a
     source pixel wider than one bit. Neither was checked against anything.
-11. **RISC instruction times.** One tick for most instructions, two for one that writes a register
-    from the ALU, three for MOVEI and a load from the chip's own RAM, two for a store, more for the
-    indexed forms, jumps taken, DIV (18), loads and stores outside the chip (9 and 6) and an
-    interrupt (6). These are the netlist notes' figures; none was measured here. A load or store to
-    the RAM also waits out the rest of the object processor's time on the line if it falls in it
-    (19), and opens its row if the last access to the RAM by any part left another one open (7),
-    which every access after the object processor's time does. The two RISC processors' accesses
-    are counted in the order they are run, which in Balanced and Exact is not the order of their
-    clocks to the tick. The flags interlock the netlist notes give (a compare and the conditional
-    jump after it, a tick more) is not modelled. The high long
-    register being overwritten by any outside load (one of Tom's listed faults) is not modelled.
+11. **RISC instruction times.** One tick an instruction, and the pipeline's waits (the manual's
+    scoreboard and the netlist notes): two ticks for an instruction that reads a register a load
+    just before it is bringing; one for one that reads the register the instruction before it writes
+    back, or reads two registers while a write-back is pending; one for a conditional jump, ADDC or
+    SUBC after an instruction that set the flags; one for a load or store after a load or store.
+    MOVEI takes three, an indexed load two more and an indexed store one, a jump taken refills the
+    pipeline, DIV takes 16 of its own and an interrupt 6. A console runs a loop of four instructions
+    in the chip's own RAM, a jump taken among them, in seven ticks (56), and so does the code; with
+    the netlist notes' earlier figures (two ticks for an ALU result, three for a load) it took ten.
+    A load or store outside the chip takes 9 or 6 ticks, and first gets the bus from the 68000: the
+    rest of the 68000's cycle under way, 8 ticks to hand the bus over if the 68000 has had it since,
+    and the 68000 held 7 ticks (from the graphics processor) or 28 (from the DSP) if it wants the
+    bus back in that time. The DSP's bus is sixteen bits wide: 6 ticks more a transfer, two for a
+    long. These were fitted to a console's times for a loop of loads from RAM run beside a 68000
+    loop (56), and come within 2% for the graphics processor and 5% for the DSP. Both processors
+    reading RAM at once is not modelled beyond each waiting for the 68000: on the console the
+    graphics processor then gets half the turns it gets here, so they also hold each other off.
+    Where the 68000 is in an interrupt routine (53) the graphics processor still takes the bus from
+    it here. A load or store to the RAM also waits out the rest of the object processor's time on
+    the line if it falls in it (19), and opens its row if the last access to the RAM by any part
+    left another one open (7), which every access after the object processor's time does. The two
+    RISC processors' accesses are counted in the order they are run, which in Balanced and Exact is
+    not the order of their clocks to the tick. The high long register being overwritten by any
+    outside load (one of Tom's listed faults) is not modelled.
 12. **MMULT** takes its row from register bank 1 whichever bank is in use, reads its coefficients
     from the low 4K of the chip's RAM, and takes two operands from each register low half first.
     The order of the halves is a guess.
@@ -127,31 +147,42 @@ No test was run on a real console.
     whole. Each line of the display takes one from it, and while it is below zero VSCALE is added
     and a line of the object is used up. The horizontal scale starts each line with a remainder of
     one whole pixel.
-18. **The display's lines.** A line is one of the display's from VDB up to VDE (a VDE past the last
-    line, as Atari told programs to set it, means to the end of the field). The netlist notes
-    have a latch instead, set when VC reaches VDB and cleared when it reaches VDE, so that with VDE
-    past the last line the object processor also runs on the next field's lines above VDB. Done
-    that way here, three cartridge images of one fighting game and a golf prototype never show a
-    picture, and another fighting game's demo stops in Balanced; something else must differ as
-    well, and the code keeps the range. On each line the object processor starts when the
-    horizontal count reaches HDB1 or HDB2, whichever comes first, and the video interrupt comes
-    in half line VI when the count reaches HDE (both the netlist notes); bit 10 of HDE, the half
-    of the line, is not compared with the half line VI is in. A racing game's vertical blank
-    routine restarts the graphics processor by writing its flags and then stopping it, without
-    waiting for it, while the object processor still runs (VDE is past the last line): with the
-    video interrupt at the start of half line VI and the object processor at the start of each
-    line, an object processor interrupt fell between the two writes and left the processor's
-    interrupt mask set for good. Lines start on even
-    counts of VC only, so an interlaced display is shown as its fields one after another. The
-    picture is what lies between HBE and HBB and between VBE and VBB. A program may change the
-    pixel width part way down the picture: the picture is made as wide as the narrowest pixel the
-    field before used, and each line fills it at its own width (`showLine`).
+18. **The display's lines.** A line is one of the display's while a latch is set: set in half line
+    VDB, cleared in half line VDE, and cleared otherwise only while the video is off (the netlist
+    notes). With VDE past the last line, as Atari told programs to set it, the object processor also
+    runs on the next field's lines above VDB. With a range from VDB to VDE instead, which the code
+    had, a fighting game's title screen stopped for good in Balanced; with the latch it runs its
+    attract mode in every mode. Before the list's address was read as the console reads it (19), the
+    latch had three cartridge images of another fighting game and a golf prototype show no picture.
+    On each line the object processor starts when the horizontal count reaches HDB1 or HDB2,
+    whichever comes first, and the video interrupt comes in half line VI when the count reaches HDE
+    (both the netlist notes); bit 10 of HDE, the half of the line, is not compared with the half
+    line VI is in. A racing game's vertical blank routine restarts the graphics processor by writing
+    its flags and then stopping it, without waiting for it, while the object processor still runs
+    (VDE is past the last line): with the video interrupt at the start of half line VI and the
+    object processor at the start of each line, an object processor interrupt fell between the two
+    writes and left the processor's interrupt mask set for good. Lines start on even counts of VC
+    only, so an interlaced display is shown as its fields one after another. The picture is what
+    lies between HBE and HBB and between VBE and VBB. A program may change the pixel width part way
+    down the picture: the picture is made as wide as the narrowest pixel the field before used, and
+    each line fills it at its own width (`showLine`).
 19. **The object processor's time.** It takes the bus from the 68000 for as long as its list takes
-    on each line, and for no more than the line: a list with no end is cut off there and begun
-    again on the next line. It is above every other master (the manual's bug list says none may be
-    put above it) and keeps the bus for its whole run, its objects' RELEASE bits clear as programs
-    leave them: a RISC processor's access to the RAM in that time waits for the end of it (11), and
-    a blit is made longer by it (7).
+    on each line, and for no more than the line: a list with no end is cut off there and begun again
+    on the next line. The netlist has it go on instead, since the object processor goes back to the
+    list's start only from a stop object. It is above every other master (the manual's bug list says
+    none may be put above it) and keeps the bus for its whole run, its objects' RELEASE bits clear
+    as programs leave them: a RISC processor's access to the RAM in that time waits for the end of
+    it (11), and a blit is made longer by it (7). Its address counter holds bits 3 to 21 of the
+    address: a link, or a step to the next phrase, changes only those, and the top two stay as the
+    list pointer was written (the netlist, OB.NET). A list begun in the cartridge goes on in the
+    cartridge. Three cartridge images of a fighting game and three of a golf game start with the
+    pointer on a list of their own ROM whose first object links to 2000: on a console that is
+    802000, an object of type 5, which stops the list. Read from RAM instead, the list ran into the
+    68000's vectors and round them for the whole of every line, the 68000 got a twentieth of the
+    bus, and the games showed no picture or stopped as soon as anything else took the bus from it.
+    The RAM's refresh (55) done in a line the object processor has whole is done inside its time:
+    the two take no more than the line. Timed on a console (56), a 320x200 bitmap of 8-bit pixels
+    shown costs the 68000 1.4 times what it costs here: three ticks a phrase is short.
 20. **Jerry's timers** stop for a period under 16 ticks, and Tom's programmable timer never runs
     faster than that. This keeps a wrongly set timer from taking all of the time; the real limit is
     not known here.
@@ -192,24 +223,31 @@ No test was run on a real console.
     taken as an ordinary bus cycle of four clocks, Tom answering with the vector. TAS writes its
     result back: cartridges keep their busy flags with it.
 28. **How long the 68000's bus cycles are.** The manual has one timing diagram, a ROM read by the
-    68000: Tom takes a tick to see the address strobe, a tick to decode, gives the memory its
-    cycles and then sends the acknowledge. With the 68000's own rules (the strobe a clock into its
-    cycle, the acknowledge looked for once a clock, a clock and a half after it is seen) the code
-    makes a ROM cycle 18 ticks at the speed MEMCON1 is reset to (16, 14 and 14 at the faster ones,
-    10 at the test speed), a RAM cycle 10, and a cycle to Jerry 14 at the usual IOSPEED (26, 18
-    and 12 at the others), against the 68000's bare 8 (`src/cpu.c`). The boot ROM leaves MEMCON1
-    at 1865 for the cartridges tried, which is the ten-tick ROM. Not known: where in a tick
-    the strobe falls and how late the acknowledge is (a tick more makes ROM 20 and RAM 12); RAM
-    cycles that change the row address, three to seven ticks more by the manual and not counted;
-    Tom's own registers and the graphics processor's RAM, taken as 8. What the programs say: four
-    cartridge images share a sound program that enables the serial interrupt before the registers
-    its handler works with are loaded, so its first interrupt has to miss about 260 ticks in every
-    1280, and where it falls is set by the 68000's time since the port was set going. With ROM
-    cycles of 8 ticks two of the four die there; with 10, 12 or 14 one does; with 20 one does,
-    whatever RAM and Jerry were given; with 18 none does, with RAM at 8 or 10 and Jerry at 8 or
-    14. That settles 18 for ROM as far as four programs can and says nothing about the others.
-    A 68000 program run from the cartridge is less than half as fast as the bare figure made it:
-    two demo cartridges that showed their title within 25 seconds now take about 75.
+    68000: Tom takes a tick to see the address strobe, a tick to decode, gives the memory its cycles
+    and then sends the acknowledge. With the 68000's own rules (the strobe a clock into its cycle,
+    the acknowledge looked for once a clock, a clock and a half after it is seen) the code makes a
+    ROM cycle 18 ticks at the speed MEMCON1 is reset to (16, 14 and 14 at the faster ones, 10 at the
+    test speed), a RAM cycle 10, and a cycle to Jerry 14 at the usual IOSPEED (26, 18 and 12 at the
+    others), against the 68000's bare 8 (`src/cpu.c`). The boot ROM leaves MEMCON1 at 1865 for the
+    cartridges tried, which is the ten-tick ROM. A RAM cycle that opens another row (of 2K) takes 3,
+    5 or 7 ticks more by the DRAM speed, to the 68000's next odd tick, and a write to RAM two ticks
+    more than a read: its data strobes come a clock after its address strobe, and the RAM waits for
+    them. A write to Jerry is taken not to wait for them: with it, one of the four cartridge images
+    below starts its sound processor where the first interrupt finds the registers unset. Timed on a
+    console (56), the 68000's loops of registers only, of RAM reads and of RAM writes, from ROM and
+    from RAM, and its sums of ROM at each of MEMCON1's four speeds, each take 1.5% to 4% longer
+    there than here; the probe program's own vertical blank routine (its controller and sound work),
+    which runs in every field the loops take, is about 4% of a field, and the loops' differences
+    between one another come within 0.5%. Not known: Tom's own registers and the graphics
+    processor's RAM, taken as 8. What the programs say: four cartridge images share a sound program
+    that enables the serial interrupt before the registers its handler works with are loaded, so its
+    first interrupt has to miss about 260 ticks in every 1280, and where it falls is set by the
+    68000's time since the port was set going. With ROM cycles of 8 ticks two of the four die there;
+    with 10, 12 or 14 one does; with 20 one does, whatever RAM and Jerry were given; with 18 none
+    does, with RAM at 8 or 10 and Jerry at 8 or 14. That settles 18 for ROM as far as four programs
+    can and says nothing about the others. A 68000 program run from the cartridge is less than half
+    as fast as the bare figure made it: two demo cartridges that showed their title within 25
+    seconds now take about 75.
 29. **A cartridge smaller than its address space.** The manual gives the cartridge 800000 to
     DFFFFF and says nothing of what a smaller one shows above its end. The code has an image of
     one, two or four megabytes seen again up to DFFFFF, as ROMs that are not wired to the higher
@@ -481,3 +519,25 @@ does (`src/jerry.c`, from `charTime` to `uartStatus`):
     colour (the manual); with TOPBEN set the intensity's carry goes on into the colour and it does
     not saturate. Neither the fraction at the ends nor TOPBEN's case was seen in a program here
     (`stepLanes`, `setLane`, `src/blitter.c`).
+
+## The bus, timed on a console
+
+55. **The RAM's refresh.** One refresh is owed every 64 ticks times one more than MEMCON2's bits 8
+    to 11 (none at 0), up to eight. Those owed are done together when the object processor reaches a
+    stop object, or at the start of a line when eight are owed; each takes 8, 7, 6 or 4 ticks by the
+    DRAM speed, above every other master on the bus, and leaves no row open (the netlist notes,
+    MISC.NET; `refreshes` in `src/tom.c`). With the video off no stop object is reached, so they are
+    done eight at a time. The console's probes (56) don't time it apart from the rest.
+56. **The console's bus probes.** `tools/hwtime.c` makes each probe a console ran into a cartridge
+    of its own and times it as the console's program did, by VC's count of half lines, beside the
+    console's figure. The 68000's loops of registers, RAM reads and RAM writes, from ROM and from
+    RAM, all take 3.4% to 3.9% longer on the console, the difference its own vertical blank routine
+    makes (28); its sums of ROM at each of MEMCON1's speeds 1.5% longer. A RISC loop of four
+    instructions in the chip's RAM keeps the same pace as the console's (11). A loop of RAM loads
+    beside the 68000's: the graphics processor's turns within 2% of the console's, the DSP's within
+    5%, and the 68000's time beside them within 1% and 2% once its own difference is taken off.
+    Blits (7): within 4% for 320x100 and 64x64, after each side's time for an empty blit. Not
+    matched: the 68000's time with a 320x200 8-bit bitmap shown (19), the two RISC processors' loops
+    of RAM loads run together (11), blits of lines a phrase wide (7), and the empty blit, which here
+    takes a fifth of the console's time: there it is mostly the probe program's own C code, so the
+    probes can't tell how much of it the blitter takes.

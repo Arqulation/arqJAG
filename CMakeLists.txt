@@ -29,6 +29,10 @@ target_compile_options(arq_jag PRIVATE -O3 -Wall -Wextra -fno-strict-aliasing)
 add_executable(jagrun tools/jagrun.c)
 target_link_libraries(jagrun PRIVATE arq_jag)
 
+# hwtime: the bus probes a console was timed with, run here beside the console's figures.
+add_executable(hwtime tools/hwtime.c)
+target_link_libraries(hwtime PRIVATE arq_jag)
+
 # The recompiler against the interpreter, on made-up programs.
 add_executable(riscfuzz tests/riscfuzz.c)
 target_link_libraries(riscfuzz PRIVATE arq_jag)

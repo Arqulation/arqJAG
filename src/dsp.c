@@ -61,6 +61,10 @@ static void dspCpuInt(void) {
 	jerryInterrupt(JINT_DSP);
 }
 
+// The bus from the 68000: the ticks it takes to hand it over, and those the 68000 loses giving it up.
+#define RISC_T_HAND 8
+#define RISC_T_CHARGE 28
+#define RISC_T_TRANSFER 6
 #include "risc.inc"
 
 u16 dspBusRead16(u32 a) {

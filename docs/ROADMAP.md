@@ -50,19 +50,24 @@ work.
 
 - **The bus.** One master at a time owns it and the 68000 is stopped for a blit's (unless an
   interrupt has raised it, open question 53) or the object processor's time. The RISC processors
-  and the blitter wait for the object processor and open RAM rows (open questions 7, 11 and 19),
-  but the 68000's RAM row changes, BUSHI blits holding the RISC processors off and the RAM's
-  refresh are not counted. The 68000's cycles have the lengths open question 28 gives; ROM read by the
-  RISC processors, the blitter or the object processor is charged as RAM.
+  take it from the 68000 for each access outside their own RAM; they and the blitter wait for the
+  object processor and open RAM rows; the 68000's row changes and the RAM's refresh are counted
+  (open questions 7, 11, 19, 28 and 55). A console's bus probes, run here by `tools/hwtime.c`, are
+  met by most of these figures (open question 56). Not counted: the two RISC processors holding
+  each other off, BUSHI blits holding the RISC processors off, and the object processor's whole
+  time for a bitmap. ROM read by the RISC processors, the blitter or the object processor is
+  charged as RAM.
 - **The pace of a program the RISC processors drive.** One figure from a console is known, second
   hand (another emulator's authors filmed it): a cartridge's self-running demo shows a new picture
-  every 4.0 fields. Here the same demo shows one every 2.6 to 3.4 fields, about 3.0 on average
-  (2.5 before the RAM's rows and the object processor's share of the bus were counted), so the core
-  runs that program about 1.3 times too fast. What is still short is not known: the program flips
-  no sooner than every 2 fields, so the console takes 3 to 4 to draw a picture; the flags interlock,
-  the RAM's refresh and the 68000's row changes are not counted (open questions 7, 11 and 28).
-- **The object processor's time** is charged as three ticks a phrase read. Its real time on a line
-  decides what a program can change before the beam gets there.
+  every 4.0 fields. Here the same demo shows one every 3.7 fields in each mode (2.5 before the
+  RAM's rows and the object processor's share of the bus were counted, 3.0 before the RISC
+  pipeline's waits, the RISC processors' taking of the bus, the 68000's writes and rows and the
+  refresh were), so the core runs that program about 1.08 times too fast. The largest part known
+  to be left is the object processor's time for a bitmap, which the console's probe has 1.4 times
+  what it is here (open question 19).
+- **The object processor's time** is charged as three ticks a phrase read, which a console's probe
+  has short (open question 19). Its real time on a line decides what a program can change before
+  the beam gets there.
 - **The blitter's listed faults** and its collision stop (open question 9).
 - **Interlace** as two fields woven, and VMODE changes in the middle of a line.
 
@@ -127,6 +132,12 @@ work.
   pixels it covers (the slowest of the eight 1.3% faster). Converting CRY sixteen pixels at a time with
   NEON table lookups was slower on the Cortex-A55 (the three tables need more vector registers than it
   has), as was skipping a RISC processor's turn when the 68000 brings it to a time it has reached.
+  Counting the bus and the RISC pipeline as a console's probes have them (open questions 7, 11, 19,
+  28 and 55) costs Fast on the Cortex-A55 6 to 9% on four of six cartridges timed, and two are 5 and
+  11% faster for what they now do. That is with a block's first pipeline wait worked out in its
+  compiled code (a call for it cost up to 20%), the 68000's bus cycles looked up from where each
+  processor last looked, and a wait's round taken from its first time round, with its first
+  instruction's wait put as the loop leaves it rather than as the code before left it.
 - **Recompiler:** registers are kept in memory and each block ends at a jump. Blocks are set aside
   dormant with the words they were made from and revived when those words come back, as arqGBA's
   recompiler does. Compiled code is entered once a turn, as arqGBA's is, and goes from block to block
