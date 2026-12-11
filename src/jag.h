@@ -16,7 +16,7 @@
 // Time is counted in ticks of the system clock (26.590906 MHz on an NTSC console): the two RISC
 // processors, the blitter and the object processor run on it, the 68000 on half of it.
 
-#define ARQ_JAG_VERSION "1.0"
+#define ARQ_JAG_VERSION "1.1"
 
 enum { JAG_CLOCK_NTSC = 26590906, JAG_CLOCK_PAL = 26593900 };
 enum { JAG_RAM_SIZE = 0x200000, JAG_ROM_MAX = 0x600000, JAG_BIOS_SIZE = 0x20000 };

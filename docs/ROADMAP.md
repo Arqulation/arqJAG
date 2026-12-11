@@ -73,6 +73,11 @@ work.
   decides what a program can change before the beam gets there.
 - **The blitter's listed faults** and its collision stop (open question 9).
 - **Interlace** as two fields woven, and VMODE changes in the middle of a line.
+- **A racing disc's intro movie in Fast.** It ends after about 9 of its 21 seconds when the
+  graphics processor runs as compiled code; interpreted, and in Balanced and Exact, it plays whole.
+  The 68000's movie player ends it, reading the same sectors from the CD unit either way, so it is
+  something the compiled code does differently, not lost data. It showed once the bus stopped
+  making the RISC processors wait out a blit that the 68000 was only waiting for.
 
 ## Speed
 
