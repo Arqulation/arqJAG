@@ -289,10 +289,34 @@ static inline bool RISC_NAME(InRam)(u32 a) {
 // 68000 has had the bus since this processor last did, the bus handed over and the 68000 losing time
 // to it. The DSP's handing over, and its sixteen-bit transfers (a long in two), cost only after a
 // cycle of the 68000's to the cartridge (docs/OPEN-QUESTIONS.md, 11); the graphics processor's always.
+// First, the other RISC processor's time on the bus waited for (jagRiscBus); this one's is noted when
+// its access is done (Held), from Asked.
+static u64 RISC_NAME(Asked);
 static inline u32 RISC_NAME(TakeBus)(u32 size) {
 	u32 const transfers = RISC_DSP ? (size == 2 ? 2 : 1) * RISC_T_TRANSFER : 0;
-	return jagCpuBus(RISC_DSP, CHIP.clock, &CHIP.busSince, RISC_DSP ? 0 : RISC_T_HAND, RISC_DSP ? RISC_T_HAND : 0,
-		transfers, RISC_T_CHARGE);
+	u32 const other = jagRiscBus(RISC_DSP, CHIP.clock);
+	RISC_NAME(Asked) = CHIP.clock + other;
+	return other + jagCpuBus(RISC_DSP, CHIP.clock + other, &CHIP.busSince, RISC_DSP ? 0 : RISC_T_HAND,
+		RISC_DSP ? RISC_T_HAND : 0, transfers, RISC_T_CHARGE);
+}
+
+static inline void RISC_NAME(Held)(void) {
+	CHIP.busSince = CHIP.clock;
+#if RISC_HAS_JIT
+	// Not from a wait's round gone round without being kept (riscjit.inc, Probe).
+	if (RISC_NAME(Noting)) {
+		return;
+	}
+#endif
+	jagRiscHeld(RISC_DSP, RISC_NAME(Asked), CHIP.clock);
+}
+
+// The DSP reaches Jerry's registers outside its own space (the timers, the joysticks, the serial port)
+// over the bus as well, and waits for the object processor's time on the line as it does for the RAM: a
+// console's probe has its reads of a timer late by up to that time, and the sound interrupt's
+// spacing, timed by them, spread by it (docs/OPEN-QUESTIONS.md, 56).
+static inline u32 RISC_NAME(OpWait)(u32 a) {
+	return RISC_DSP && a - 0xf10000 < 0xa000 ? tomOpWait(CHIP.clock) : 0;
 }
 
 static NOINLINE u32 RISC_NAME(LoadOut)(u32 a, u32 size) {
@@ -311,10 +335,11 @@ static NOINLINE u32 RISC_NAME(LoadOut)(u32 a, u32 size) {
 	CHIP.clock += RISC_NAME(TakeBus)(size) + RISC_T_EXT_LOAD - RISC_T_LOAD;
 	if (a >= 0x800000) {
 		RISC_NAME(Outside) = 1;
+		CHIP.clock += RISC_NAME(OpWait)(a);
 	} else {
 		CHIP.clock += jagRamTurn(CHIP.clock, a);
 	}
-	CHIP.busSince = CHIP.clock;
+	RISC_NAME(Held)();
 	// A long's address leaves out its low two bits, as a word's leaves out its low bit
 	// (docs/OPEN-QUESTIONS.md, 30).
 	return size == 0 ? RISC_EXT_READ8(a) : size == 1 ? RISC_EXT_READ16(a) : RISC_EXT_READ32(a & ~3u);
@@ -329,8 +354,10 @@ static NOINLINE void RISC_NAME(StoreOut)(u32 a, u32 v, u32 size) {
 	CHIP.clock += RISC_NAME(TakeBus)(size) + RISC_T_EXT_STORE - RISC_T_STORE;
 	if (a < 0x800000) {
 		CHIP.clock += jagRamTurn(CHIP.clock, a);
+	} else {
+		CHIP.clock += RISC_NAME(OpWait)(a);
 	}
-	CHIP.busSince = CHIP.clock;
+	RISC_NAME(Held)();
 	if (size == 0) {
 		RISC_EXT_WRITE8(a, (u8) v);
 	} else if (size == 1) {

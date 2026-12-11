@@ -114,18 +114,26 @@ with Jerry's timer, which runs here as it is (56).
     68000's to the cartridge, and there a read takes 19, the 68000's time beside it within 3%. Why
     the cartridge matters is not known (its cycles are longer, 18 ticks to the RAM's 10, but that
     alone doesn't make the difference); the rule only covers both programs. The second program has
-    no figures for the graphics processor, which keeps the first program's rule. With the DSP's
-    reads cheaper, a cartridge's demo whose pace is known from a filmed console (4.0 fields a
-    picture) goes from 3.7 to 3.55; it has both processors reading RAM at once, which is not
-    modelled beyond each waiting for the 68000: on the console the graphics processor then gets half
-    the turns it gets here, so they also hold each other off. Where the 68000 is in an interrupt
-    routine (53) the graphics processor still takes the bus from it here. A load or store to the RAM
-    also waits out the rest of the object processor's time on the line if it falls in it (19), and
-    opens its row if the last access to the RAM by any part left another one open (7), which every
-    access after the object processor's time does. The two RISC processors' accesses are counted in
-    the order they are run, which in Balanced and Exact is not the order of their clocks to the
-    tick. The high long register being overwritten by any outside load (one of Tom's listed faults)
-    is not modelled.
+    no figures for the graphics processor, which keeps the first program's rule. The DSP is above
+    the graphics processor on the bus (the netlist notes, ARB.NET), and neither takes it in the
+    middle of the other's access: each waits for the other's time on it, from its turn to ask (when
+    it may still be waiting for the 68000's cycle) to the end of its access, and the DSP is run
+    first in each of the machine's turns so that the graphics processor finds the DSP's times. With
+    the two reading RAM beside the 68000 loop, the console's graphics processor gets a third fewer
+    turns than alone and the DSP 4% fewer. Each waiting only for the 68000, both got more turns here
+    than alone (the 68000 was held off more), the graphics processor twice the console's; now its
+    turns are 1.19 of the console's, the DSP's 1.11 and the 68000's time 0.96. The DSP's loads and
+    stores to Jerry's registers outside its own space wait out the object processor's time on the
+    line as well (56). A cartridge's demo whose pace is known from a filmed console (4.0 fields a
+    picture) went from 3.7 to 3.55 with the DSP's reads cheaper, and to 3.58 with the two holding
+    each other off. Where the 68000 is in an interrupt routine (53) the graphics processor still
+    takes the bus from it here. A load or store to the RAM also waits out the rest of the object
+    processor's time on the line if it falls in it (19), and opens its row if the last access to the
+    RAM by any part left another one open (7), which every access after the object processor's time
+    does. The two RISC processors' accesses are counted in the order they are run, the DSP's turn
+    first, which outside Exact's short turns is not the order of their clocks to the tick. The high
+    long register being overwritten by any outside load (one of Tom's listed faults) is not
+    modelled.
 12. **MMULT** takes its row from register bank 1 whichever bank is in use, reads its coefficients
     from the low 4K of the chip's RAM, and takes two operands from each register low half first.
     The order of the halves is a guess.
@@ -565,7 +573,9 @@ does (`src/jerry.c`, from `charTime` to `uartStatus`):
     five loads in turn: no bitmap, one, two and three 320x200 8-bit bitmaps, and the blitter
     filling. In Exact, against the console: the 68000's loops a frame with none, one and two bitmaps
     3446, 3154 and 2875 against 3389, 3090 and 2786; the DSP's eight reads of RAM in an interrupt
-    77, 86 and 100 counts against 70, 76 and 82 (11); a 320x100 fill 6609 against 6565, a copy 23804
-    against 26424 (10% short, as in the probes above); the frame and the sound interrupts' rate the
-    same. Not matched: three bitmaps (19), and the sound interrupt's spacing, which on the console
-    spreads by 12% with one bitmap and 23% with two as the bus holds its entry up, and here by 2%.
+    77, 84 and 89 counts against 70, 76 and 82 (11); a 320x100 fill 6740 against 6565, a copy 24626
+    against 26424 (7% short); the frame and the sound interrupts' rate the same. The sound
+    interrupt's spacing, which the DSP times by reading Jerry's timer, spreads on the console by 12%
+    with one bitmap and 23% with two, by the object processor's time on the line: the DSP's reads of
+    Jerry's registers wait for it as its reads of RAM do. Here it spread by 2% until they did, and
+    now by 10% and 20%. Not matched: three bitmaps (19).

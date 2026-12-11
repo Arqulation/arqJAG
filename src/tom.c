@@ -1146,15 +1146,20 @@ void tomVideoInterrupt(void) {
 // The object processor is above the RISC processors (at their normal priority) and the blitter on the
 // bus, and keeps it for its run down the list (each of its objects' RELEASE bits clear, as programs
 // leave them): its time is taken from where its run on each line begins. An access in it waits for its
-// end and then opens its own row of the RAM again.
-u32 tomBusWait(u64 when) {
+// end (tomOpWait) and then, to the RAM, opens its own row again (tomBusWait).
+u32 tomOpWait(u64 when) {
 	u32 const busy = T.opBus;
 	if (!busy) {
 		return 0;
 	}
 	u64 const line = 2 * (u64) halfLine();
 	u64 const into = when >= T.opStart ? (when - T.opStart) % line : line - 1 - (T.opStart - 1 - when) % line;
-	return into < busy ? (u32) (busy - into) + jagDramOpen() : 0;
+	return into < busy ? (u32) (busy - into) : 0;
+}
+
+u32 tomBusWait(u64 when) {
+	u32 const wait = tomOpWait(when);
+	return wait ? wait + jagDramOpen() : 0;
 }
 
 // A blit is made longer by the object processor's share of each line it runs through, the line under way

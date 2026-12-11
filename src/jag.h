@@ -179,7 +179,7 @@ struct Butch {
 // docs/OPEN-QUESTIONS.md, 49).
 enum { FINE_QUANTUM = 64, FINE_STRETCH = 4096 };
 
-enum { JAG_CPU_LOG = 256 };
+enum { JAG_CPU_LOG = 256, JAG_RISC_LOG = 64 };
 
 struct Jaguar {
 	u64 now;                  // the time every part has reached
@@ -220,6 +220,10 @@ struct Jaguar {
 	struct Blitter blit;
 	struct Jerry jerry;
 	struct Butch cd;
+	// Each RISC processor's times on the bus outside its RAM, the last JAG_RISC_LOG of riscBusCount:
+	// from its turn to ask for the bus to the end of its access (jagRiscBus).
+	u64 riscBusFrom[2][JAG_RISC_LOG], riscBusTo[2][JAG_RISC_LOG];
+	u32 riscBusCount[2];
 	u32 gpuRam[0x1000 / 4];   // the RISC processors' RAM, as longs in the host's byte order
 	u32 dspRam[0x2000 / 4];
 	u8 ram[JAG_RAM_SIZE];     // as the 68000 sees it: big-endian
@@ -307,6 +311,19 @@ void jagStall(u32 ticks);
 // from a cycle to the cartridge); the 68000, wanting it again in that time, is held up charge ticks.
 // *since is set to when the master has it.
 u32 jagCpuBus(int who, u64 when, u64* since, u32 hand, u32 romHand, u32 slow, u32 charge);
+// A RISC processor (who) asking for the bus at when: the ticks it waits for the other's time on it. Each's
+// times end in order, so none is waited for if the last ended by when.
+u32 jagRiscBusWait(int who, u64 when);
+static inline u32 jagRiscBus(int who, u64 when) {
+	u32 const n = jag.riscBusCount[!who];
+	return n && jag.riscBusTo[!who][(n - 1) % JAG_RISC_LOG] > when ? jagRiscBusWait(who, when) : 0;
+}
+// Its time on the bus, from its turn to ask for it until its access was done.
+static inline void jagRiscHeld(int who, u64 from, u64 to) {
+	u32 const i = jag.riscBusCount[who]++ % JAG_RISC_LOG;
+	jag.riscBusFrom[who][i] = from;
+	jag.riscBusTo[who][i] = to;
+}
 // The RAM's rows: a row is 2K, one open at a time; opening another costs 3, 5 or 7 ticks more than the
 // two of a cycle on the open one, by the DRAM speed in MEMCON1's bits 5 and 6 (docs/OPEN-QUESTIONS.md, 7).
 enum { JAG_DRAM_ROW_SHIFT = 11 };
@@ -324,6 +341,8 @@ u32 jagRamTurn(u64 when, u32 a);
 // The object processor's part of the bus: what an access at when waits for it, and a blit of ticks
 // made longer by it.
 u32 tomBusWait(u64 when);
+// The same without the RAM's row: what an access to a register outside the chip waits.
+u32 tomOpWait(u64 when);
 u64 tomBusStretch(u64 ticks);
 // The time the part on the bus has reached.
 u64 jagTime(int who);

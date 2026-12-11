@@ -103,6 +103,44 @@ u32 jagCpuBus(int who, u64 when, u64* since, u32 hand, u32 romHand, u32 slow, u3
 	return wait;
 }
 
+// The DSP is above the graphics processor on the bus (the netlist notes, ARB.NET), and neither can take
+// it in the middle of the other's access: each waits for the other's time on it, from the other's
+// turn to ask (when it may be waiting for the 68000's cycle) to the end of its access. A console's
+// probe has the two reading RAM together, beside a 68000 loop: the graphics processor's turns a third
+// fewer than alone, the DSP's 4% (docs/OPEN-QUESTIONS.md, 11). The DSP is run first in each turn of
+// the machine's (jagRunFrame), so the graphics processor finds the DSP's times in it.
+// Where the last search in the other's times ended for each (the first begun after its when): its asks
+// come in order, so the next search starts there.
+static u32 jagRiscBusAt[2];
+
+u32 jagRiscBusWait(int who, u64 when) {
+	int const o = !who;
+	u32 const n = jag.riscBusCount[o], first = n > JAG_RISC_LOG ? n - JAG_RISC_LOG : 0;
+	u32 i = jagRiscBusAt[who];
+	if (i < first || i > n) {
+		i = n;
+	}
+	while (i < n && jag.riscBusFrom[o][i % JAG_RISC_LOG] <= when) {
+		i++;
+	}
+	while (i > first && jag.riscBusFrom[o][(i - 1) % JAG_RISC_LOG] > when) {
+		i--;
+	}
+	jagRiscBusAt[who] = i;
+	if (i == first) {
+		return 0;
+	}
+	// The last time begun by when, and those begun before the one before them ended.
+	u64 t = when;
+	for (i--; i < n && jag.riscBusFrom[o][i % JAG_RISC_LOG] <= t; i++) {
+		u64 const to = jag.riscBusTo[o][i % JAG_RISC_LOG];
+		if (to > t) {
+			t = to;
+		}
+	}
+	return (u32) (t - when);
+}
+
 u64 jagTime(int who) {
 	switch (who) {
 	case WHO_M68K: return jag.cpu.clock;
@@ -264,8 +302,9 @@ void jagRunFrame(void) {
 		if (until < jag.now) {
 			until = jag.now;
 		}
-		gpuRun(until);
+		// The DSP first: it is above the graphics processor on the bus (jagRiscBus).
 		dspRun(until);
+		gpuRun(until);
 		jag.now = until;
 		while (jag.nextEvent <= jag.now) {
 			runEvents();
