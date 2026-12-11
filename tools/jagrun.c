@@ -14,6 +14,7 @@
 //     -s n           write every nth frame as frame-NNNNN.ppm
 //     -2             draw the 2x picture too (its frames frame-NNNNN-2x.ppm); the hash stays the
 //                    console's picture and sound, and a second one is printed for the 2x picture
+//     -l threads     with -2, sample the 2x picture once it is done, on this many threads
 //     -o dir         where to write them (.)
 //     -a file        write the sound (16-bit stereo, 48000 Hz)
 //     -k frame:pad[:slot[:last]]
@@ -32,6 +33,7 @@
 //                    later (2)
 
 #include "jag.h"
+#include "workers.h"
 
 #include <fcntl.h>
 #include <stdio.h>
@@ -141,6 +143,22 @@ static void writePicture(const char* path, const u32* pixels, u32 width, u32 hei
 	fclose(f);
 }
 
+// -l: the threads the 2x picture is sampled on.
+static int threads;
+
+static void quartersPart(int i) {
+	jagHiQuarters((u32) i, (u32) threads);
+}
+
+static void applyPart(int i) {
+	jagHiApply((u32) i, (u32) threads);
+}
+
+static void sampleLater(void) {
+	workersRun(quartersPart, threads);
+	workersRun(applyPart, threads);
+}
+
 static void writeFrame(const char* dir, unsigned n) {
 	char path[1024];
 	snprintf(path, sizeof(path), "%s/frame-%05u.ppm", dir, n);
@@ -225,6 +243,9 @@ int main(int argc, char** argv) {
 			states = true;
 		} else if (!strcmp(argv[i], "-2")) {
 			hires = true;
+		} else if (!strcmp(argv[i], "-l") && i + 1 < argc) {
+			threads = atoi(argv[++i]);
+			threads = threads < 1 ? 1 : threads > 16 ? 16 : threads;
 		} else if (!strcmp(argv[i], "-l")) {
 			list = true;
 		} else if (!strcmp(argv[i], "-b") && i + 1 < argc) {
@@ -346,6 +367,13 @@ int main(int argc, char** argv) {
 	u64 hash = 0xcbf29ce484222325ull, hash2 = 0xcbf29ce484222325ull;
 	if (hires) {
 		jagSetHiRes(true);
+	}
+	if (hires && threads) {
+		jagSetHiSampling(JAG_HI_LATER);
+		if (threads > 1) {
+			workersStart(threads);
+			jagHiSnapshot = sampleLater;
+		}
 	}
 	struct timespec begin, end;
 	clock_gettime(CLOCK_MONOTONIC, &begin);

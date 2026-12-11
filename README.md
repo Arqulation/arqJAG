@@ -159,9 +159,9 @@ each pixel it copies from a picture it walks (a textured wall, floor or sprite),
 picture the pixel came from; the 2x picture samples each such pixel's other three quarters half way
 to its neighbours' places, and draws an object the object processor shrinks with the pixels and
 lines the console leaves out. Everything else is the console's picture enlarged. A texture the
-graphics processor draws by itself, not through the blitter, gains nothing. On one of the Retroid Pocket
-Nova's slowest cores (a Cortex-A510) the eight cartridges timed for speed run at 38 to 217 frames a
-second at 2x in Fast, against 139 to 290 without it.
+graphics processor draws by itself, not through the blitter, gains nothing. Those surfaces are sampled once
+the field's picture is done, on four threads beside the emulation: on a four-core Cortex-A55 handheld
+that takes two 2x test scenes from 17 to 31 and from 53 to 65 frames a second.
 
 ## Sources
 

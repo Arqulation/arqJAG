@@ -13,6 +13,7 @@
 
 #include "jag.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #define T jag.tom
@@ -350,6 +351,107 @@ static void hiKeep(u32 which) {
 	hiFlat[which] = true;
 }
 
+// ---- The 2x picture's jobs, sampled once the picture is done (jagHiSampling, jag.h)
+
+u8 jagHiSampling;
+static u32* hiJobs;
+static u32 hiJobCount;
+static u32 hiLines[JAG_VIDEO_HEIGHT * JAG_HI_LINE];
+static u32 hiLineCount;
+static u16* hiMaps;
+// Each line buffer's map as it is drawn (JAG_HI_MAP, jag.h), whether it has a job in it, and the first
+// job of the line it holds.
+static u16 hiMap[2][2][2 * JAG_LBUF];
+static bool hiMapUsed[2];
+static u32 hiLineJobs[2];
+// The colour tables the jobs were drawn with; hiClutWrites counts writes to the table, and hiClutKept
+// is the count when the last one was kept.
+static u16 hiCluts[JAG_HI_CLUTS * JAG_CLUT];
+static u32 hiClutCount, hiClutWrites, hiClutKept;
+// With JAG_HI_LATER: each line's 2x line buffer (laid out as its map), its border and its width, kept
+// to be shown once the jobs are done, whether it has jobs and whether its two rows are the same; and
+// the jobs' quarters.
+static u16* hiBufs;
+static u32 hiLineBorder[JAG_VIDEO_HEIGHT], hiLineWidth[JAG_VIDEO_HEIGHT];
+static bool hiLineHasJobs[JAG_VIDEO_HEIGHT], hiLineFlat[JAG_VIDEO_HEIGHT];
+static u16* hiResults;
+
+void jagSetHiSampling(u32 how) {
+	if (how != JAG_HI_NOW && !hiJobs) {
+		hiJobs = malloc((size_t) JAG_HI_JOBS * JAG_HI_JOB * sizeof(u32));
+		hiMaps = malloc((size_t) JAG_VIDEO_HEIGHT * JAG_HI_MAP * sizeof(u16));
+		if (!hiJobs || !hiMaps) {
+			free(hiJobs);
+			free(hiMaps);
+			hiJobs = NULL;
+			hiMaps = NULL;
+			how = JAG_HI_NOW;
+		}
+	}
+	if (how == JAG_HI_LATER && !hiBufs) {
+		hiBufs = malloc((size_t) JAG_VIDEO_HEIGHT * JAG_HI_MAP * sizeof(u16));
+		hiResults = malloc((size_t) JAG_HI_JOBS * 4 * sizeof(u16));
+		if (!hiBufs || !hiResults) {
+			free(hiBufs);
+			free(hiResults);
+			hiBufs = NULL;
+			hiResults = NULL;
+			how = JAG_HI_NOW;
+		}
+	}
+	jagHiSampling = (u8) how;
+	tomHiBegin();
+}
+
+// Whether jagHiSnapshot has been called this field.
+static bool hiSnapped;
+void (*jagHiSnapshot)(void);
+
+static void hiSnapshot(void) {
+	hiSnapped = true;
+	if (jagHiSnapshot) {
+		jagHiSnapshot();
+	} else if (jagHiSampling == JAG_HI_LATER) {
+		jagHiQuarters(0, 1);
+		jagHiApply(0, 1);
+	}
+}
+
+// A field begins: no jobs yet.
+void tomHiBegin(void) {
+	hiSnapped = false;
+	hiJobCount = hiLineCount = hiClutCount = 0;
+	for (u32 w = 0; w < 2; w++) {
+		hiLineJobs[w] = 0;
+		if (hiMapUsed[w]) {
+			memset(hiMap[w], 0, sizeof(hiMap[w]));
+			hiMapUsed[w] = false;
+		}
+	}
+}
+
+// The colour table as it is now, kept for the jobs: its index in hiCluts.
+static u32 hiClut(void) {
+	if (!hiClutCount || hiClutKept != hiClutWrites) {
+		if (hiClutCount == JAG_HI_CLUTS) {
+			return hiClutCount - 1;
+		}
+		memcpy(&hiCluts[hiClutCount * JAG_CLUT], T.clut, sizeof(T.clut));
+		hiClutKept = hiClutWrites;
+		hiClutCount++;
+	}
+	return hiClutCount - 1;
+}
+
+// A line buffer's line begins: its map empty, its jobs from here.
+static void hiMapBegin(u32 which) {
+	if (hiMapUsed[which]) {
+		memset(hiMap[which], 0, sizeof(hiMap[which]));
+		hiMapUsed[which] = false;
+	}
+	hiLineJobs[which] = hiJobCount;
+}
+
 // The record of the pixel of 8 or 16 bits at a, if it is still the pixel there.
 static inline const struct HiRec* hiLive(u32 a, u32 depth) {
 	a &= 0xffffff;
@@ -431,15 +533,17 @@ struct HiWalk {
 // phrases are pitch phrases apart and whose lines next bytes apart. A pixel a blit drew from a source
 // it walked is sampled half way to its neighbour on the right and to the one below (hiNear); any
 // other is as it is, and so is the upper left quarter, the console's own pixel. Nothing is sampled
-// beyond a pixel's neighbours, where the picture may have wrapped round. Returns whether the pixel
-// had a record. w carries lookups from one pixel to the next along the line (start it not valid).
+// beyond a pixel's neighbours, where the picture may have wrapped round, nor below the object's last line
+// (below is how many of its lines are under this one, up to 2): what is in memory after it is not part
+// of its picture, and may be a frame being drawn. Returns whether the pixel had a record. w carries
+// lookups from one pixel to the next along the line (start it not valid).
 //
 // Across a surface and down it the places in a picture move in different directions. Where they move
 // the same way, the picture is kept as a strip (a sprite stored a column after another, addressed
 // as one long row): of the two steps only the shorter goes to a neighbouring texel, and the longer
 // jumps to another column of the strip.
-static NOINLINE bool hiQuarters(u32 value, u32 depth, u32 a, u32 pa, u32 k, u32 perPhrase, u32 bytes, u32 pitch, u32 next, u32 q[4],
-	struct HiWalk* w) {
+static NOINLINE bool hiQuarters(u32 value, u32 depth, u32 a, u32 pa, u32 k, u32 perPhrase, u32 bytes, u32 pitch, u32 next, u32 below,
+	u32 q[4], struct HiWalk* w) {
 	q[0] = q[1] = q[2] = q[3] = value;
 	u32 const over = pitch * 8;
 	u32 const right = k + 1 < perPhrase ? a + bytes : pa + over;
@@ -471,8 +575,9 @@ static NOINLINE bool hiQuarters(u32 value, u32 depth, u32 a, u32 pa, u32 k, u32 
 	const struct HiRec* const r2 = hiLive(right2, depth);
 	struct HiStep const toRight2 = hiStep(r, r2);
 	*w = (struct HiWalk) { true, a, right, right2, p, r, r2, toRight, toRight2 };
-	const struct HiRec* const b = hiLive(a + next, depth);
-	struct HiStep const down1 = hiStep(p, b), down2 = hiStep(b, hiLive(a + 2 * next, depth)), fromAbove = hiStep(hiLive(a - next, depth), p);
+	const struct HiRec* const b = below ? hiLive(a + next, depth) : NULL;
+	struct HiStep const down1 = hiStep(p, b), down2 = hiStep(b, below > 1 ? hiLive(a + 2 * next, depth) : NULL),
+	                    fromAbove = hiStep(hiLive(a - next, depth), p);
 	// Each step taken is tested against the other way's, whether or not that one is taken.
 	bool const across = hiNear(toRight, toRight2, fromLeft) && hiAcross(toRight.u, toRight.v, down1, fromAbove);
 	bool const down = hiNear(down1, down2, fromAbove) && hiAcross(down1.u, down1.v, toRight, fromLeft);
@@ -514,9 +619,9 @@ static inline void hiPut(u16* buffer, i32 x, u32 v, u32 depth, bool rmw, u32 bas
 
 // One line of a bitmap object drawn again into the 2x line buffer: each of its pixels as two across,
 // each half of its line as one of the two rows. Row s draws half sub[s] (0 upper, 1 lower) of the
-// object's line of data at data[s]; next is how far apart its lines are. Two rows from the same line
-// of data are drawn together.
-static void opBitmapHi(u64 p1, const u32 data[2], const u32 sub[2], u32 next, u32 hscale) {
+// object's line of data at data[s], which has below[s] of the object's lines under it (up to 2); next is
+// how far apart its lines are. Two rows from the same line of data are drawn together.
+static void opBitmapHi(u64 p1, const u32 data[2], const u32 sub[2], const u32 below[2], u32 next, u32 hscale) {
 	i32 x0 = (i32) (p1 & 0xfff);
 	if (x0 & 0x800) {
 		x0 -= 0x1000;
@@ -544,6 +649,13 @@ static void opBitmapHi(u64 p1, const u32 data[2], const u32 sub[2], u32 next, u3
 	// A phrase of zeros draws nothing, as at 1x (without records, which could make something of it).
 	bool const zeroNothing = !sampled && hscale == 0x20 && (trans || (rmw && (depth == 4 || !T.clut[base])));
 	bool found = false;
+	// Sampled later (jagHiSampling): a recorded pixel's quarters are left to a job, except in an object added to
+	// what is under it, or on a line of 24-bit pixels, whose buffer holds other than these pixels.
+	u32 const which = T.writing;
+	bool const deferred = sampled && jagHiSampling, defer = deferred && !rmw && (T.reg[T_VMODE] >> 1 & 3) != 1;
+	u32 const clut = defer && depth == 3 ? hiClut() : 0;
+	// Each pixel the console's at its own size, two across on each row: its colour once, then four writes.
+	bool const plain = hscale == 0x20 && !rmw && depth <= 4 && (!sampled || deferred);
 	for (u32 pass = 0; pass < (one ? 1u : 2u); pass++) {
 		u16* const first = hiLbuf[T.writing][pass];
 		u16* const second = hiLbuf[T.writing][1];
@@ -566,23 +678,87 @@ static void opBitmapHi(u64 p1, const u32 data[2], const u32 sub[2], u32 next, u3
 			}
 			for (u32 k = skip; k < perPhrase; k++) {
 				u32 const pix = (u32) (phrase >> (64 - bpp * (k + 1)) & mask);
+				if (plain) {
+					u32 const a = pa + k * bytes, local = hiJobCount - hiLineJobs[which];
+					u32 code = 0;
+					if (defer && hiJobCount < JAG_HI_JOBS && local < JAG_HI_LINE_JOBS - 1 && hiLive(a, depth)) {
+						u32* job = &hiJobs[hiJobCount++ * JAG_HI_JOB];
+						job[0] = (a & 0xffffff) | (u32) (depth == 4) << 24 | k << 25 | (u32) trans << 28 | below[pass] << 29;
+						job[1] = (pa & 0xffffff) | pitch << 24;
+						job[2] = next;
+						job[3] = pix | base << 16 | clut << 24;
+						code = (local + 1) << 2;
+						hiMapUsed[which] = true;
+						found = true;
+					}
+					bool const mapped = hiMapUsed[which], drawn = !trans || pix;
+					if (drawn || code) {
+						u16 const colour = depth < 4 ? T.clut[base | pix] : (u16) pix;
+						for (u32 hx = 0; hx < 2; hx++, x += step) {
+							if ((u32) x >= (u32) limit) {
+								continue;
+							}
+							if (drawn) {
+								first[x] = colour;
+								if (one) {
+									second[x] = colour;
+								}
+							}
+							if (mapped) {
+								hiMap[which][pass][x] = (u16) (code ? code | (qa + hx) : 0);
+								if (one) {
+									hiMap[which][1][x] = (u16) (code ? code | (qb + hx) : 0);
+								}
+							}
+						}
+					} else {
+						x += 2 * step;
+					}
+					continue;
+				}
 				u32 q[4];
-				if (sampled) {
-					found |= hiQuarters(pix, depth, pa + k * bytes, pa, k, perPhrase, bytes, pitch, next, q, &walk);
+				// The job's code in the map (JAG_HI_MAP, jag.h) without its quarter, 0 for none.
+				u32 code = 0;
+				if (sampled && !deferred) {
+					found |= hiQuarters(pix, depth, pa + k * bytes, pa, k, perPhrase, bytes, pitch, next, below[pass], q, &walk);
 				} else {
 					q[0] = q[1] = q[2] = q[3] = pix;
+					u32 const a = pa + k * bytes, local = hiJobCount - hiLineJobs[which];
+					if (defer && hiJobCount < JAG_HI_JOBS && local < JAG_HI_LINE_JOBS - 1 && hiLive(a, depth)) {
+						u32* job = &hiJobs[hiJobCount++ * JAG_HI_JOB];
+						job[0] = (a & 0xffffff) | (u32) (depth == 4) << 24 | k << 25 | (u32) trans << 28 | below[pass] << 29;
+						job[1] = (pa & 0xffffff) | pitch << 24;
+						job[2] = next;
+						job[3] = pix | base << 16 | clut << 24;
+						code = (local + 1) << 2;
+						hiMapUsed[which] = true;
+						found = true;
+					}
 				}
+				bool const mapped = hiMapUsed[which];
 				for (u32 hx = 0; hx < 2; hx++) {
 					u32 const v0 = q[qa + hx], v1 = q[qb + hx];
 					for (; remainder >= 0x20; remainder -= 0x20, x += step) {
 						if (x < 0 || x >= limit) {
 							continue;
 						}
+						// A job's quarter is mapped whether or not the console's pixel is drawn: where it
+						// is 0 in a transparent object, the job draws the quarter unless it is 0 too.
 						if (!trans || v0) {
 							hiPut(first, x, v0, depth, rmw, base);
+							if (mapped) {
+								hiMap[which][pass][x] = (u16) (code ? code | (qa + hx) : 0);
+							}
+						} else if (code) {
+							hiMap[which][pass][x] = (u16) (code | (qa + hx));
 						}
 						if (one && (!trans || v1)) {
 							hiPut(second, x, v1, depth, rmw, base);
+							if (mapped) {
+								hiMap[which][1][x] = (u16) (code ? code | (qb + hx) : 0);
+							}
+						} else if (one && code) {
+							hiMap[which][1][x] = (u16) (code | (qb + hx));
 						}
 					}
 					remainder += hscale;
@@ -617,7 +793,7 @@ static void opScaledHi(u64 p1, u64 p2, u32 data, u32 height, u32 next, u32 hscal
 	if (skipped) {
 		halves[1] = skipped;
 	}
-	u32 d[2], sub[2];
+	u32 d[2], sub[2], below[2];
 	for (u32 s = 0; s < 2; s++) {
 		u32 line = halves[s] >> 1;
 		sub[s] = halves[s] & 1;
@@ -626,8 +802,9 @@ static void opScaledHi(u64 p1, u64 p2, u32 data, u32 height, u32 next, u32 hscal
 			sub[s] = 1;
 		}
 		d[s] = data + line * next;
+		below[s] = height - 1 - line < 2 ? height - 1 - line : 2;
 	}
-	opBitmapHi(p1, d, sub, next, hscale);
+	opBitmapHi(p1, d, sub, below, next, hscale);
 }
 
 // The list from where it was left, until a stop object, a graphics processor object (which waits for
@@ -699,8 +876,8 @@ static void opRun(void) {
 				if ((p0 & 7) == 0) {
 					// At 2x first: it may need the console's line buffer as it was before the object.
 					if (UNLIKELY(jagHiRes)) {
-						u32 const d[2] = { data, data }, sub[2] = { 0, 1 };
-						opBitmapHi(p1, d, sub, dwidth * 8, 0x20);
+						u32 const d[2] = { data, data }, sub[2] = { 0, 1 }, under = height - 1 < 2 ? height - 1 : 2, below[2] = { under, under };
+						opBitmapHi(p1, d, sub, below, dwidth * 8, 0x20);
 					}
 					ticks += 3 + OP_PHRASE * opBitmap(p1, data, 0x20);
 					height--;
@@ -952,9 +1129,121 @@ static void hiDouble(u32 row, const u32* out) {
 	memcpy(hi + JAG_HI_WIDTH, hi, 2 * T.width * sizeof(u32));
 }
 
+// The jobs of the line just shown from the 2x line buffer kept (jagHiSampling), with what is needed to
+// find where their quarters were shown; a line shown otherwise drops its jobs. A line without jobs is
+// kept too. Returns whether it was kept.
+static bool hiShown;
+
+static bool hiLineKeep(u32 row, u32 from, u32 to, u32 at, u32 step, u32 limit, u32 vmode) {
+	u32 const which = T.writing;
+	bool const jobs = hiJobCount != hiLineJobs[which];
+	if (hiLineCount == JAG_VIDEO_HEIGHT) {
+		return false;
+	}
+	u32* line = &hiLines[hiLineCount * JAG_HI_LINE];
+	line[0] = row;
+	line[1] = hiLineJobs[which];
+	line[2] = from;
+	line[3] = to;
+	line[4] = at;
+	line[5] = step;
+	line[6] = limit;
+	line[7] = vmode;
+	if (jobs) {
+		memcpy(&hiMaps[(size_t) hiLineCount * JAG_HI_MAP], hiMap[which], sizeof(hiMap[which]));
+	}
+	hiLineCount++;
+	hiShown = true;
+	return true;
+}
+
+// The 2x picture's two rows for a line kept with JAG_HI_LATER, from its line buffer, as showLineOf makes
+// them: rows the same are made once.
+static void hiLineRows(u32* hi, const u16* buffer, u32 width, u32 border, bool flat, u32 from, u32 to, u32 at, u32 step, u32 limit,
+	u32 vmode) {
+	for (u32 s = 0; s < (flat ? 1u : 2u); s++, hi += JAG_HI_WIDTH) {
+		for (u32 h = 0; h < 2 * from && h < 2 * width; h++) {
+			hi[h] = border;
+		}
+		for (u32 h = 2 * to; h < 2 * width; h++) {
+			hi[h] = border;
+		}
+		for (u32 h = 2 * convertLineHi(hi, buffer + s * 2 * JAG_LBUF, from, to, at, step, limit, vmode); h < 2 * to; h++) {
+			hi[h] = border;
+		}
+	}
+	if (flat) {
+		memcpy(hi, hi - JAG_HI_WIDTH, 2 * width * sizeof(u32));
+	}
+}
+
+void jagHiQuarters(u32 part, u32 parts) {
+	u32 const from = (u32) ((u64) hiJobCount * part / parts), to = (u32) ((u64) hiJobCount * (part + 1) / parts);
+	struct HiWalk walk = { .valid = false };
+	u32 lastNext = 0, lastWide = 2;
+	for (u32 i = from; i < to; i++) {
+		const u32* job = &hiJobs[i * JAG_HI_JOB];
+		u32 const wide = job[0] >> 24 & 1, next = job[2];
+		// What one pixel looked up is used for the next only along the same object's line.
+		if (wide != lastWide || next != lastNext) {
+			walk.valid = false;
+			lastWide = wide;
+			lastNext = next;
+		}
+		u32 const depth = wide ? 4 : 3, bytes = wide ? 2 : 1;
+		u32 q[4];
+		hiQuarters(job[3] & 0xffff, depth, job[0] & 0xffffff, job[1] & 0xffffff, job[0] >> 25 & 7, 64 >> depth, bytes, job[1] >> 24 & 7, next,
+			job[0] >> 29 & 3, q, &walk);
+		u16* r = &hiResults[i * 4];
+		r[0] = (u16) q[0];
+		r[1] = (u16) q[1];
+		r[2] = (u16) q[2];
+		r[3] = (u16) q[3];
+	}
+}
+
+void jagHiApply(u32 part, u32 parts) {
+	u32 const first = hiLineCount * part / parts, end = hiLineCount * (part + 1) / parts;
+	for (u32 n = first; n < end; n++) {
+		const u32* line = &hiLines[n * JAG_HI_LINE];
+		const u16* map = &hiMaps[(size_t) n * JAG_HI_MAP];
+		u16* buffer = &hiBufs[(size_t) n * JAG_HI_MAP];
+		for (u32 x = 0; hiLineHasJobs[n] && x < JAG_HI_MAP; x++) {
+			u32 const m = map[x];
+			if (!m) {
+				continue;
+			}
+			u32 const job = line[1] + (m >> 2) - 1, v = hiResults[job * 4 + (m & 3)];
+			const u32* j = &hiJobs[job * JAG_HI_JOB];
+			// A transparent object's quarter of 0 shows what is under it.
+			if ((j[0] >> 28 & 1) && !v) {
+				continue;
+			}
+			buffer[x] = j[0] >> 24 & 1 ? (u16) v : hiCluts[(j[3] >> 24) * JAG_CLUT + ((j[3] >> 16 & 0xff) | v)];
+		}
+		hiLineRows(jagVideoHi + 2 * line[0] * JAG_HI_WIDTH, buffer, hiLineWidth[n], hiLineBorder[n], hiLineFlat[n], line[2], line[3], line[4],
+			line[5], line[6], line[7]);
+	}
+}
+
+static void showLineOf(void);
+
+static void showLine(void) {
+	hiShown = false;
+	showLineOf();
+	if (UNLIKELY(jagHiSampling)) {
+		if (!hiShown) {
+			hiJobCount = hiLineJobs[T.writing];
+		}
+		if (!hiSnapped && T.opVc >= T.top && (u32) (T.opVc - T.top) >> 1 >= (u32) T.height - 1) {
+			hiSnapshot();
+		}
+	}
+}
+
 // The line buffer just written, as the picture's row for its line; and at 2x, the 2x line buffer as
 // two rows of the 2x picture, made the same way.
-static void showLine(void) {
+static void showLineOf(void) {
 	if (T.opVc < T.top) {
 		return;
 	}
@@ -1012,6 +1301,17 @@ static void showLine(void) {
 		return;
 	}
 	hiKeep(T.writing);
+	// Done later, the line is kept and made when the jobs are done (jagHiApply), on their threads.
+	if (UNLIKELY(jagHiSampling == JAG_HI_LATER) && hiLineKeep(row, from, to, at, step, limit, vmode)) {
+		u32 const n = hiLineCount - 1;
+		bool const jobs = hiJobCount != hiLineJobs[T.writing], flat = hiFlat[T.writing] && !jobs;
+		memcpy(&hiBufs[(size_t) n * JAG_HI_MAP], hiLbuf[T.writing], flat ? sizeof(hiLbuf[T.writing][0]) : sizeof(hiLbuf[T.writing]));
+		hiLineBorder[n] = border;
+		hiLineWidth[n] = T.width;
+		hiLineHasJobs[n] = jobs;
+		hiLineFlat[n] = flat;
+		return;
+	}
 	// Two rows the same are made once.
 	u32* hi = jagVideoHi + 2 * row * JAG_HI_WIDTH;
 	bool const flat = hiFlat[T.writing];
@@ -1073,6 +1373,9 @@ void tomObjectStart(void) {
 	jagSchedule(EV_OP_START, JAG_NEVER);
 	T.opStart = due != JAG_NEVER ? due : T.lineStart;
 	hiTouched[T.writing] = false;
+	if (UNLIKELY(jagHiSampling)) {
+		hiMapBegin(T.writing);
+	}
 	if (vmode & 0x80) {
 		u16* buffer = T.lbuf[T.writing];
 		u16 const bg = T.reg[T_BG];
@@ -1128,6 +1431,9 @@ void tomHalfLine(void) {
 		T.writing ^= 1;
 	}
 	if (wrapped) {
+		if (UNLIKELY(jagHiSampling) && !hiSnapped) {
+			hiSnapshot();
+		}
 		T.frames++;
 		jagVideoWidth = T.width;
 		jagVideoHeight = T.height;
@@ -1253,6 +1559,7 @@ void tomWrite16(u32 a, u16 v, u16 mask, int who) {
 	if (off >= 0x400 && off < 0x800) {
 		u16* entry = &T.clut[off >> 1 & 0xff];
 		*entry = (u16) ((*entry & ~mask) | (v & mask));
+		hiClutWrites++;
 		return;
 	}
 	if (off >= 0x800 && off < 0x2000) {

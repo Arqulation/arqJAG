@@ -9,6 +9,7 @@
 #include "files.h"
 #include "libretro.h"
 #include "options.h"
+#include "workers.h"
 #include <libchdr/chd.h>
 
 #include <stdio.h>
@@ -340,6 +341,35 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 	lastWidth = jagVideoWidth;
 	lastHeight = jagVideoHeight;
 	lastHi = jagHiRes;
+}
+
+// ---- The 2x picture's sampling, once the picture is done (jagHiSampling), on threads: as many as there
+// are cores for, up to four.
+
+enum { HI_THREADS = 4 };
+
+static void quartersPart(int i) {
+	jagHiQuarters((u32) i, HI_THREADS);
+}
+
+static void applyPart(int i) {
+	jagHiApply((u32) i, HI_THREADS);
+}
+
+static void hiSnapshot(void) {
+	workersRun(quartersPart, HI_THREADS);
+	workersRun(applyPart, HI_THREADS);
+}
+
+static void hiSampling(bool hi) {
+	u32 const how = hi ? JAG_HI_LATER : JAG_HI_NOW;
+	if (how == JAG_HI_LATER && workersAsked() != HI_THREADS) {
+		workersStart(HI_THREADS);
+	}
+	if (how != jagHiSampling) {
+		jagSetHiSampling(how);
+	}
+	jagHiSnapshot = hiSnapshot;
 }
 
 void retro_set_controller_port_device(unsigned port, unsigned device) {
@@ -699,6 +729,9 @@ void retro_unload_game(void) {
 	jagSetBios(NULL);
 	free(bootRom);
 	bootRom = NULL;
+	jagHiSnapshot = NULL;
+	jagSetHiSampling(JAG_HI_NOW);
+	workersStop();
 }
 
 unsigned retro_get_region(void) {
@@ -794,7 +827,9 @@ void retro_run(void) {
 	for (unsigned port = 0; port < 2; port++) {
 		jagRotaryTurn[port] = jagPort[port] == JAG_PORT_ROTARY ? rotaryTurn(port) : 0;
 	}
-	jagSetHiRes(optionIs(environ_cb, "arq_jag_resolution", "2x"));
+	bool const hi = optionIs(environ_cb, "arq_jag_resolution", "2x");
+	jagSetHiRes(hi);
+	hiSampling(hi);
 	jagRunFrame();
 	if (jagVideoWidth != lastWidth || jagVideoHeight != lastHeight || jagHiRes != lastHi) {
 		struct retro_game_geometry g;

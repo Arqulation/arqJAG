@@ -270,6 +270,9 @@ void jagRunFrame(void) {
 	u32 const quantum = jag.mode == MODE_EXACT ? 1 : jag.mode == MODE_BALANCED ? FINE_QUANTUM : 512;
 	jag.frameDone = 0;
 	jagAudioCount = 0;
+	if (UNLIKELY(jagHiSampling)) {
+		tomHiBegin();
+	}
 	for (int port = 0; port < 2; port++) {
 		jag.jerry.rotaryTo[port] += jagPort[port] == JAG_PORT_ROTARY ? jagRotaryTurn[port] : 0;
 	}
