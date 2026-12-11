@@ -16,7 +16,13 @@
 // thousands of clocks in the middle of an instruction, and a processor run that far ahead would
 // take its interrupts that much late.
 
-static NOINLINE void cpuSync(u32 a) {
+// What that processor does may hold the 68000 off the bus (a blit it starts, jagStall). The 68000's
+// cycle then begins when it has the bus, so the start noted for the others (cpuBusNote), from, is
+// returned moved on as far. Noted from before, the cycle would cover the whole blit, and the RISC
+// processors, which go in between a blit's cycles (jagRamTurn), would wait the blit out with their
+// interrupts held off: a disc's movie lost the CD unit's data so and stopped.
+static NOINLINE u64 cpuSync(u32 a, u64 from) {
+	u64 const before = jag.cpu.clock;
 	u64 const until = jag.cpu.clock < jag.nextEvent ? jag.cpu.clock : jag.nextEvent;
 	if (a >= 0xf10000) {
 		if (a >= 0xf1a000 && a < 0xf1e000) {
@@ -25,6 +31,7 @@ static NOINLINE void cpuSync(u32 a) {
 	} else if ((a & ~0x8000u) >= 0xf02000 && (a & ~0x8000u) < 0xf04000) {
 		gpuRun(until);
 	}
+	return from + (jag.cpu.clock - before);
 }
 
 // ---- The bus
@@ -79,14 +86,14 @@ static NOINLINE void cpuIoWait(void) {
 }
 
 static inline u16 cpuRead(u32 a) {
-	u64 const from = jag.cpu.clock - 8;
+	u64 from = jag.cpu.clock - 8;
 	if (LIKELY(a < JAG_RAM_SIZE)) {
 		cpuRamWait(a);
 		cpuBusNote(from, a);
 		return ramRead16(a);
 	}
 	if (a >= 0xf00000) {
-		cpuSync(a);
+		from = cpuSync(a, from);
 		if (a >= 0xf10000) {
 			cpuIoWait();
 		}
@@ -117,7 +124,7 @@ static inline u16 cpuRead(u32 a) {
 enum { CPU_WRITE_WAIT = 2 };
 
 static inline void cpuWrite(unsigned upper, unsigned lower, u32 a, u16 v) {
-	u64 const from = jag.cpu.clock - 8;
+	u64 from = jag.cpu.clock - 8;
 	if (LIKELY(a < JAG_RAM_SIZE)) {
 		jag.cpu.clock += CPU_WRITE_WAIT;
 		cpuRamWait(a);
@@ -132,7 +139,7 @@ static inline void cpuWrite(unsigned upper, unsigned lower, u32 a, u16 v) {
 		return;
 	}
 	if (a >= 0xf00000) {
-		cpuSync(a);
+		from = cpuSync(a, from);
 		if (a >= 0xf10000) {
 			cpuIoWait();
 		}
