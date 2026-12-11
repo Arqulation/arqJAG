@@ -194,9 +194,11 @@ replays and the link cable are unaffected and it can be turned on and off at any
   option (`jagrun -2`, README). Left: a texture the graphics processor draws itself is shown as the
   console's, enlarged; a pixel the 68000 or a RISC processor overwrote with the value it had keeps
   its record; a texture kept as a strip is sharpened one way only; the 2x picture's cost on the
-  slower handhelds (on a Cortex-A510 core eight cartridges run at 38 to 217 frames a second at 2x,
-  against 139 to 290 at 1x, so the slowest are below full speed); and the standalone app's own
-  scaling filters at 2x.
+  slower handhelds (its textured surfaces are sampled once the field is done, on up to four threads,
+  the CPU Threads option, which on an RG353M takes two test scenes from 17 to 31 and from 53 to 65
+  frames a second, so the slowest are still below full speed there; sampling them on the GPU gave the
+  same picture but was slower on every device tried, and is kept on the `gpu-2x-sampling` branch);
+  and the standalone app's own scaling filters at 2x.
 - **Texture dumping and replacement**, once there is a 2x picture to put them in.
 - **Shading at more than eight bits.** Not planned: the blitter's intensity is eight bits whole and
   sixteen of fraction, but a 24-bit picture shows no more than the eight, so keeping the fraction

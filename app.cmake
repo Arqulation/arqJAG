@@ -7,7 +7,7 @@ set(APP_ACCENT Orange)
 set(APP_JAVA_PACKAGE org.arq_jag.app)
 set(APP_JAVA_CLASS Arq_jag)
 # Its version, and how it's built: the CMake option that turns it on, and its target.
-set(APP_VERSION 0.1)
+set(APP_VERSION 1.0)
 set(APP_BUILD_OPTION ARQ_JAG_APP)
 set(APP_BUILD_TARGET arq_jag-app)
 # For the desktop: what it is, and the files it opens.
