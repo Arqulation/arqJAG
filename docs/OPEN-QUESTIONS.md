@@ -153,8 +153,12 @@ with Jerry's timer, which runs here as it is (56).
     instruction after it are not interrupted, as the manual says.
 16. **Interrupts waiting.** Tom's and Jerry's interrupt latches are set only while the source is
     enabled (a retail cartridge's handler goes round for ever otherwise). A RISC processor's own
-    latches are set only while it is running: nothing read here says what a stopped one does with
-    an interrupt, and the programs settle it. Cartridges force interrupt 0 on a stopped processor
+    latches are set the same way, only while that interrupt is enabled, and only while it is
+    running: nothing read here says what a stopped one does with an interrupt, or a running one with
+    a disabled one, and the programs settle it. A cartridge's sound program enables a timer's
+    interrupt while its main code is still in bank 0, the handler's, and only then moves to bank 1 and
+    sets up the handler's registers; with the timer's request from long before kept, the handler ran
+    at once with them unset, jumped to nothing and the game was silent from then on. Cartridges force interrupt 0 on a stopped processor
     and then start it with that interrupt enabled, and must not get it; and a sound program several
     cartridges share enables the serial interrupt in its first instructions, before its handler's
     registers are set up, after the serial port has been interrupting all through its loading, and

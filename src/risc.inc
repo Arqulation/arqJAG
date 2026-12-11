@@ -262,13 +262,20 @@ static void RISC_NAME(RamBusWrite16)(u32 a, u16 v, u16 mask) {
 	RISC_NAME(RamWrite)(a, CHIP.busHold << 16 | (now & 0xffff & ~(u32) mask) | (v & mask));
 }
 
-// An interrupt asked for by one of the chip's sources. One that comes while the processor is stopped
-// isn't kept, like interrupt 0 forced on a stopped processor (see the control register): a sound
-// program several cartridges share enables the serial interrupt in its first instructions, before
-// the registers its handler works with are set up, and the serial port has been interrupting all the
-// while it was being loaded. With one of those waiting it never gets past its first interrupt.
+// An interrupt asked for by one of the chip's sources. One that comes while the processor is stopped,
+// or while that interrupt isn't enabled, isn't kept (as Tom's and Jerry's own latches keep only
+// enabled sources), like interrupt 0 forced on a stopped processor (see the control register).
+// Programs enable an interrupt before the registers its handler works with are set up: a sound
+// program several cartridges share enables the serial interrupt in its first instructions, after the
+// serial port has been interrupting all the while it was being loaded, and a cartridge's sound program
+// enables a timer's while its main code is still in bank 0, the handler's, with that timer having run
+// all along. With such an interrupt waiting, the first goes wrong (open question 16).
 void RISC_NAME(Interrupt)(u32 n) {
-	if (!CHIP.go) {
+	u32 enabled = CHIP.flags >> 4 & 0x1f;
+	if (RISC_DSP) {
+		enabled |= CHIP.flags >> 11 & 0x20;
+	}
+	if (!CHIP.go || !(enabled >> n & 1)) {
 		return;
 	}
 	RISC_NAME(Touched)++;
