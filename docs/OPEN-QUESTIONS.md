@@ -219,7 +219,11 @@ with Jerry's timer, which runs here as it is (56).
     for the DACs, as remembered; the manual's register list names them the other way), written
     values are heard at once (not at the next word clock), and sound is silent until the mute bit
     (JOYSTICK bit 8) is set. For data received the code has F1A148 as the left word (entry 6), so
-    one of the two is likely wrong about which ear a CD's sound comes out of.
+    one of the two is likely wrong about which ear a CD's sound comes out of. A DAC takes the low 16
+    bits of what is written, as a signed sample, and the high half is ignored: a homebrew sports game
+    writes longs with a second sample in the high half and a racing ride prototype longs with
+    nothing in particular there, and taken as a 32-bit value clamped to 16 bits both came out as a
+    tone at full scale. Every program whose high half was its sample's sign sounds the same.
 22. **The EEPROM** (a 93C46, 64 words) is clocked by any access to F14800-F14FFF and selected by
     any to F15000-F15FFF. Its data out is bit 0 of the joystick register. Its data in is D0 of a
     write to F14800-F14FFF: a retail cartridge's routine writes each bit of a read command there

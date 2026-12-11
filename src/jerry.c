@@ -92,9 +92,10 @@ void jerryAudioFrame(void) {
 	jerryAudioRun(jag.now);
 }
 
+// A converter takes the low 16 bits of what is written, as a signed sample: programs write longs with
+// another sample, or nothing in particular, in the high half (open question 21).
 static inline i16 sample(u32 v) {
-	i32 const s = (i32) v;
-	return (i16) (s < -32768 ? -32768 : s > 32767 ? 32767 : s);
+	return (i16) (u16) v;
 }
 
 // ---- The serial port (F1A148 to F1A157, in the signal processor's space)
