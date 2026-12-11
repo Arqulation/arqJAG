@@ -35,6 +35,7 @@ static bool lastHi;
 // definitions in the order of their sections. Keys and value strings never change.
 static struct retro_core_option_v2_category optionCategories[] = {
 	{ "system", "System", "The machine: how it is emulated, its TV standard and its boot ROM." },
+	{ "system_performance", "System: Performance", "How much of the CPU the emulation uses." },
 	{ "video", "Video", "The picture." },
 	{ "input", "Input", "The controllers." },
 	{ "link", "Link", "Two consoles linked by a cable." },
@@ -56,6 +57,12 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"Start through the console's boot ROM, jagboot.rom in the system folder, with its logo. Off sets the "
 		"console up as the boot ROM leaves it and starts the game at once. Applies on Restart.",
 		NULL, "system", { { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "disabled" },
+	{ "arq_jag_threads", "CPU Threads", NULL,
+		"How many of the CPU's cores share the work of the 2x picture's textured surfaces, done once each "
+		"field's picture is. Auto uses as many as there are, up to four; fewer leaves the others free. The "
+		"picture is the same with any number. Used only at 2x.",
+		NULL, "system_performance", { { "auto", "Auto" }, { "1", NULL }, { "2", NULL }, { "3", NULL }, { "4", NULL }, { NULL, NULL } },
+		"auto" },
 	{ "arq_jag_resolution", "Resolution", NULL,
 		"How many times the console's resolution the picture is drawn at. At 2x textured walls, floors and "
 		"other surfaces a game draws from a picture it walks in fractions, and objects drawn smaller than they "
@@ -343,28 +350,50 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 	lastHi = jagHiRes;
 }
 
-// ---- The 2x picture's sampling, once the picture is done (jagHiSampling), on threads: as many as there
-// are cores for, up to four.
+// ---- The 2x picture's sampling, once the picture is done (jagHiSampling), on threads: the CPU Threads
+// option's count, or with Auto as many as there are cores, up to four. With one it is done on the
+// frontend's thread; the picture is the same with any count.
 
 enum { HI_THREADS = 4 };
+static int hiThreads = 1;
 
 static void quartersPart(int i) {
-	jagHiQuarters((u32) i, HI_THREADS);
+	jagHiQuarters((u32) i, (u32) hiThreads);
 }
 
 static void applyPart(int i) {
-	jagHiApply((u32) i, HI_THREADS);
+	jagHiApply((u32) i, (u32) hiThreads);
 }
 
 static void hiSnapshot(void) {
-	workersRun(quartersPart, HI_THREADS);
-	workersRun(applyPart, HI_THREADS);
+	workersRun(quartersPart, hiThreads);
+	workersRun(applyPart, hiThreads);
+}
+
+static int threadsWanted(void) {
+	struct retro_variable v = { "arq_jag_threads", NULL };
+	int n = environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &v) && v.value ? atoi(v.value) : 0;
+	if (n < 1) {
+		static long cores;
+		if (!cores) {
+			cores = sysconf(_SC_NPROCESSORS_ONLN);
+			cores = cores < 1 ? 1 : cores;
+		}
+		n = cores > HI_THREADS ? HI_THREADS : (int) cores;
+	}
+	return n > HI_THREADS ? HI_THREADS : n;
 }
 
 static void hiSampling(bool hi) {
 	u32 const how = hi ? JAG_HI_LATER : JAG_HI_NOW;
-	if (how == JAG_HI_LATER && workersAsked() != HI_THREADS) {
-		workersStart(HI_THREADS);
+	int const threads = hi ? threadsWanted() : 1;
+	if (threads != hiThreads || (threads > 1 && workersAsked() != threads)) {
+		hiThreads = threads;
+		if (threads > 1) {
+			workersStart(threads);
+		} else {
+			workersStop();
+		}
 	}
 	if (how != jagHiSampling) {
 		jagSetHiSampling(how);
@@ -386,6 +415,7 @@ void retro_reset(void) {
 		jagPower(pal, mode());
 	}
 }
+
 
 // ---- The disc
 //
