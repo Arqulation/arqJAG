@@ -253,7 +253,7 @@ struct HiTex {
 	i8 shade;
 	u32 width, bpp, phrase;  // the window's width, its pixels' bits and how far apart its phrases are, from flags
 };
-enum { HI_TEXES = 16384 };
+enum { HI_TEXES = JAG_HI_TEXES };
 static struct HiTex hiTexes[HI_TEXES];
 static u16 hiSlots[HI_TEXES];  // a hash of each source: its index in hiTexes + 1
 static u32 hiTexCount;
@@ -306,6 +306,22 @@ static bool hiRead(u32 a, u32 bytes, u32* v) {
 	}
 	*v = bytes == 1 ? p[0] : (u32) p[0] << 8 | p[1];
 	return true;
+}
+
+u32 blitHiTexCount(void) {
+	return hiTexCount;
+}
+
+void blitHiTexWords(u32 i, u32 w[JAG_HI_TEX]) {
+	const struct HiTex* t = &hiTexes[i];
+	w[0] = t->base;
+	w[1] = t->flags;
+	w[2] = t->pat;
+	w[3] = (u32) t->bcomp | (u32) t->dcomp << 1 | (u32) t->shaded << 2 | (u32) (u8) t->shade << 8;
+	w[4] = t->width;
+	w[5] = t->bpp;
+	w[6] = t->phrase;
+	w[7] = 0;
 }
 
 bool blitHiSameSource(u32 a, u32 b) {
@@ -361,6 +377,9 @@ static inline void hiNote(u32 a, u32 depth, u32 w, u32 tex, const struct Gen* a1
 		return;
 	}
 	struct HiRec* r = &hiRec[a];
+	if (r->tex | tex) {
+		hiDirty[a >> HI_PAGE_BITS] = 1;
+	}
 	r->tex = (u16) tex;
 	if (tex) {
 		hiPages[a >> HI_PAGE_BITS] = 1;
@@ -376,6 +395,7 @@ static inline void hiNote(u32 a, u32 depth, u32 w, u32 tex, const struct Gen* a1
 static void hiRow(bool copy, u32 dp, u32 dbit, u32 sp, u32 sbit, u32 n, u32 bpp, u32 dskip, u32 sskip) {
 	for (u32 k = 0; k < n; k++) {
 		struct HiRec* const d = &hiRec[dp + (dbit >> 3)];
+		hiDirty[(dp + (dbit >> 3)) >> HI_PAGE_BITS] = 1;
 		if (copy) {
 			*d = hiRec[sp + (sbit >> 3)];
 			if (d->tex) {

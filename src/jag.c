@@ -24,6 +24,7 @@ bool jagHiRes;
 struct HiRec* hiRec;
 static struct HiRec* hiRecStore;
 u8 hiPages[JAG_RAM_SIZE >> HI_PAGE_BITS];
+u8 hiDirty[JAG_RAM_SIZE >> HI_PAGE_BITS];
 i16 jagAudio[JAG_AUDIO_MAX * 2];
 u32 jagAudioCount;
 u8 jagPort[2];
@@ -328,6 +329,7 @@ void hiClear(void) {
 		memset(hiRecStore, 0, JAG_RAM_SIZE * sizeof(struct HiRec));
 	}
 	memset(hiPages, 0, sizeof(hiPages));
+	memset(hiDirty, 1, sizeof(hiDirty));
 	blitHiForget();
 }
 

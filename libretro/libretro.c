@@ -16,7 +16,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <unistd.h>
+#ifdef ARQ_JAG_GPU
+#include "gfx-gl.h"
+#include "gfx-vulkan.h"
+#include "higpu.h"
+#endif
 
 static retro_environment_t environ_cb;
 static retro_video_refresh_t video_cb;
@@ -62,6 +68,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"are, show detail the console's picture leaves out; everything else is as the console draws it, "
 		"enlarged. The game runs as it does at 1x.",
 		NULL, "video", { { "1x", NULL }, { "2x", NULL }, { NULL, NULL } }, "1x" },
+	{ "arq_jag_hi_sampling", "2x Sampling", NULL,
+		"Where the 2x picture's textured surfaces are sampled. CPU shares the work among the CPU's other cores, "
+		"the fastest on most devices. GPU does it on the GPU, with whatever the frontend draws with (Vulkan or "
+		"OpenGL), and shows the picture from there; only a strong GPU is faster. Applies when a game next starts.",
+		NULL, "video", { { "cpu", "CPU" }, { "gpu", "GPU" }, { NULL, NULL } }, "cpu" },
 	{ "arq_jag_port1", "Port 1", NULL,
 		"What is plugged into the first controller port. A Team Tap takes four controllers, the first this "
 		"player's and the others players 3 to 5. A rotary controller is turned with the mouse or the left stick, "
@@ -343,8 +354,8 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 	lastHi = jagHiRes;
 }
 
-// ---- The 2x picture's sampling, once the picture is done (jagHiSampling), on threads: as many as there
-// are cores for, up to four.
+// ---- The 2x picture's sampling, once the picture is done (jagHiSampling): on the GPU if it was chosen
+// and can, else on threads, as many as there are cores for, up to four.
 
 enum { HI_THREADS = 4 };
 
@@ -356,13 +367,20 @@ static void applyPart(int i) {
 	jagHiApply((u32) i, HI_THREADS);
 }
 
+static bool gpuSamples(void);
+static void gpuSnapshot(void);
+
 static void hiSnapshot(void) {
-	workersRun(quartersPart, HI_THREADS);
-	workersRun(applyPart, HI_THREADS);
+	if (jagHiSampling == JAG_HI_GPU) {
+		gpuSnapshot();
+	} else {
+		workersRun(quartersPart, HI_THREADS);
+		workersRun(applyPart, HI_THREADS);
+	}
 }
 
 static void hiSampling(bool hi) {
-	u32 const how = hi ? JAG_HI_LATER : JAG_HI_NOW;
+	u32 const how = !hi ? JAG_HI_NOW : gpuSamples() ? JAG_HI_GPU : JAG_HI_LATER;
 	if (how == JAG_HI_LATER && workersAsked() != HI_THREADS) {
 		workersStart(HI_THREADS);
 	}
@@ -371,6 +389,208 @@ static void hiSampling(bool hi) {
 	}
 	jagHiSnapshot = hiSnapshot;
 }
+
+// ---- The GPU: Arqulators' gfx on the frontend's Vulkan device or OpenGL context (src/higpu). The
+// picture is drawn straight into the frontend's, and at 2x the textured surfaces are sampled there.
+
+#ifdef ARQ_JAG_GPU
+static struct retro_hw_render_callback hw;
+static const struct retro_hw_render_interface_vulkan* vulkan;
+static GfxDevice* device;
+static struct HiGpu* gpu;
+// Compiled programs (GL program binaries, Vulkan pipelines) are kept in system/arqJAG/cache.
+static char cacheDir[4096];
+
+static void gfxSaid(void* user, const char* message) {
+	(void) user;
+	if (log_cb) {
+		log_cb(RETRO_LOG_WARN, "arqJAG: gfx: %s\n", message);
+	}
+}
+
+static void* glProc(const char* name) {
+	return (void*) hw.get_proc_address(name);
+}
+
+static void gpuStop(void) {
+	if (jagHiSampling == JAG_HI_GPU) {
+		jagSetHiSampling(JAG_HI_NOW);
+	}
+	hiGpuDestroy(gpu);
+	gpu = NULL;
+	if (device) {
+		gfxDestroy(device);
+	}
+	device = NULL;
+}
+
+// The GPU on the device the frontend's context gave, or why there's none (the CPU's picture is shown then).
+static void gpuStart(GfxDevice* made, const char* error) {
+	char why[256] = "";
+	device = made;
+	gpu = made ? hiGpuCreate(made, why, sizeof(why)) : NULL;
+	if (!gpu) {
+		if (log_cb) {
+			log_cb(RETRO_LOG_ERROR, "arqJAG: no GPU: %s; the CPU draws\n", made ? why : error);
+		}
+		if (made) {
+			gfxDestroy(made);
+		}
+		device = NULL;
+		return;
+	}
+	if (log_cb) {
+		log_cb(RETRO_LOG_INFO, "arqJAG: the picture on %s%s\n", gfxCaps(made)->renderer,
+			hiGpuSamples(gpu) ? ", the 2x picture sampled there" : "; it has no compute programs, so the CPU samples the 2x picture");
+	}
+}
+
+static void glReset(void) {
+	char error[256] = "";
+	gpuStop();
+	const struct GfxGlOptions options = { .getProcAddress = glProc, .log = gfxSaid, .cacheDirectory = cacheDir[0] ? cacheDir : NULL };
+	gpuStart(gfxGlCreate(&options, error, sizeof(error)), error);
+}
+
+static void vulkanReset(void) {
+	char error[256] = "the frontend's Vulkan interface is missing or of another version";
+	gpuStop();
+	vulkan = NULL;
+	if (!environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE, (void*) &vulkan) || !vulkan ||
+	    vulkan->interface_type != RETRO_HW_RENDER_INTERFACE_VULKAN || vulkan->interface_version != RETRO_HW_RENDER_INTERFACE_VULKAN_VERSION) {
+		vulkan = NULL;
+		gpuStart(NULL, error);
+		return;
+	}
+	const struct GfxVkOptions options = { .log = gfxSaid, .cacheDirectory = cacheDir[0] ? cacheDir : NULL };
+	gpuStart(gfxVkCreateLibretro(vulkan, &options, error, sizeof(error)), error);
+}
+
+static void contextDestroy(void) {
+	gpuStop();
+	vulkan = NULL;
+}
+
+static void cacheFolder(void) {
+	const char* system = NULL;
+	cacheDir[0] = 0;
+	if (environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &system) && system) {
+		snprintf(cacheDir, sizeof(cacheDir), "%s/arqJAG", system);
+		mkdir(cacheDir, 0755);
+		snprintf(cacheDir, sizeof(cacheDir), "%s/arqJAG/cache", system);
+		mkdir(cacheDir, 0755);
+	}
+}
+
+// A context like the frontend's: GLES 3, or a 3.3 core profile (the sampling needs GLES 3.1 or GL 4.3,
+// which drivers give for these where they have it).
+static bool askContext(void) {
+	unsigned preferred = RETRO_HW_CONTEXT_NONE;
+	environ_cb(RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER, &preferred);
+	bool const core = preferred == RETRO_HW_CONTEXT_OPENGL_CORE || preferred == RETRO_HW_CONTEXT_OPENGL;
+	hw = (struct retro_hw_render_callback) { 0 };
+	hw.context_type = core ? RETRO_HW_CONTEXT_OPENGL_CORE : RETRO_HW_CONTEXT_OPENGLES3;
+	hw.version_major = 3;
+	hw.version_minor = core ? 3 : 0;
+	hw.context_reset = glReset;
+	hw.context_destroy = contextDestroy;
+	hw.bottom_left_origin = true;
+	if (environ_cb(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw)) {
+		return true;
+	}
+	hw.context_type = core ? RETRO_HW_CONTEXT_OPENGLES3 : RETRO_HW_CONTEXT_OPENGL_CORE;
+	hw.version_minor = core ? 0 : 3;
+	if (environ_cb(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw)) {
+		return true;
+	}
+	hw.context_type = RETRO_HW_CONTEXT_NONE;
+	return false;
+}
+
+// The frontend's Vulkan device. Where the frontend lets the core have a say in making it, gfx asks for
+// what it draws better with.
+static bool askVulkan(void) {
+	hw = (struct retro_hw_render_callback) { 0 };
+	hw.context_type = RETRO_HW_CONTEXT_VULKAN;
+	hw.version_major = VK_API_VERSION_1_0;
+	hw.context_reset = vulkanReset;
+	hw.context_destroy = contextDestroy;
+	if (!environ_cb(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw)) {
+		hw.context_type = RETRO_HW_CONTEXT_NONE;
+		return false;
+	}
+	struct retro_hw_render_context_negotiation_interface support = { RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN, 0 };
+	if (environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT, &support) && support.interface_version >= 2) {
+		static const VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "arqJAG", 1, "arqJAG", 1, VK_API_VERSION_1_1 };
+		environ_cb(RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE, (void*) gfxVkNegotiation(&app));
+	}
+	return true;
+}
+
+// With the 2x picture sampled on the GPU, the frontend's own kind of context: OpenGL unless it draws with
+// Vulkan.
+static void askRenderer(void) {
+	hw.context_type = RETRO_HW_CONTEXT_NONE;
+	if (!optionIs(environ_cb, "arq_jag_hi_sampling", "gpu")) {
+		return;
+	}
+	cacheFolder();
+	unsigned preferred = RETRO_HW_CONTEXT_NONE;
+	environ_cb(RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER, &preferred);
+	bool const wantVulkan = preferred == RETRO_HW_CONTEXT_VULKAN;
+	if (!(wantVulkan && askVulkan()) && !askContext() && log_cb) {
+		log_cb(RETRO_LOG_WARN, "arqJAG: the frontend gives no GPU context; the CPU draws\n");
+	}
+}
+
+// The field's picture shown through the GPU: false if there's none (or it failed), and the CPU's is sent.
+static bool gpuShow(bool hi) {
+	if (!gpu) {
+		return false;
+	}
+	int const w = (int) (hi ? 2 * jagVideoWidth : jagVideoWidth), h = (int) (hi ? 2 * jagVideoHeight : jagVideoHeight);
+	GfxTexture* picture = hiGpuPicture(gpu, hi, w, h);
+	if (!picture) {
+		return false;
+	}
+	bool const vk = hw.context_type == RETRO_HW_CONTEXT_VULKAN;
+	GfxTexture* target = vk ? gfxVkPicture(device, w, h, GFX_FORMAT_RGBA8) : gfxGlScreen(device, (unsigned) hw.get_current_framebuffer(), w, h);
+	if (!target) {
+		return false;
+	}
+	hiGpuShow(gpu, picture, target, w, h);
+	if (vk) {
+		gfxVkShow(device, target);
+	} else {
+		gfxGlPresent(device);
+	}
+	video_cb(RETRO_HW_FRAME_BUFFER_VALID, (unsigned) w, (unsigned) h, 0);
+	return true;
+}
+
+static bool gpuSamples(void) {
+	return hiGpuSamples(gpu);
+}
+
+static void gpuSnapshot(void) {
+	hiGpuSnapshot(gpu);
+}
+#else
+static void askRenderer(void) {
+}
+
+static bool gpuShow(bool hi) {
+	(void) hi;
+	return false;
+}
+
+static bool gpuSamples(void) {
+	return false;
+}
+
+static void gpuSnapshot(void) {
+}
+#endif
 
 void retro_set_controller_port_device(unsigned port, unsigned device) {
 	(void) port;
@@ -623,6 +843,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	if (!environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format)) {
 		return false;
 	}
+	askRenderer();
 	const char* path = game->path;
 	const char* region = optionValue(environ_cb, "arq_jag_region");
 	pal = region && !strcmp(region, "pal");
@@ -839,10 +1060,12 @@ void retro_run(void) {
 		lastHeight = jagVideoHeight;
 		lastHi = jagHiRes;
 	}
-	if (jagHiRes) {
-		video_cb(jagVideoHi, 2 * jagVideoWidth, 2 * jagVideoHeight, JAG_HI_WIDTH * sizeof(u32));
-	} else {
-		video_cb(jagVideo, jagVideoWidth, jagVideoHeight, JAG_VIDEO_WIDTH * sizeof(u32));
+	if (!gpuShow(jagHiRes)) {
+		if (jagHiRes) {
+			video_cb(jagVideoHi, 2 * jagVideoWidth, 2 * jagVideoHeight, JAG_HI_WIDTH * sizeof(u32));
+		} else {
+			video_cb(jagVideo, jagVideoWidth, jagVideoHeight, JAG_VIDEO_WIDTH * sizeof(u32));
+		}
 	}
 	if (jagAudioCount) {
 		audio_batch_cb(jagAudio, jagAudioCount);

@@ -254,14 +254,15 @@ extern u32* jagVideoHi;
 extern bool jagHiRes;
 void jagSetHiRes(bool on);
 // How the 2x picture's recorded pixels are sampled (jagSetHiSampling): as the object processor draws
-// each line (JAG_HI_NOW, tom.c's hiQuarters), or once the picture is done (JAG_HI_LATER: jagHiQuarters
-// and jagHiApply, which a frontend may share out among threads). Done later, the object processor draws the console's pixel in all four quarters,
+// each line (JAG_HI_NOW, tom.c's hiQuarters), or once the picture is done, on a GPU (JAG_HI_GPU,
+// src/higpu) or by the core (JAG_HI_LATER: jagHiQuarters and jagHiApply, which a frontend may share
+// out among threads). Done later, the object processor draws the console's pixel in all four quarters,
 // as for a pixel without a record, and notes a job; when the picture's last line has been shown the
 // quarters are worked out as hiQuarters would, from the record, the RAM and the cartridge as they are
 // then, and put in the picture where the console's pixel is still shown. A recorded pixel of an object
 // that is added to what is under it (RMW) is left as it is. It can be changed at any time; it matters
 // only with the 2x picture.
-enum { JAG_HI_NOW, JAG_HI_LATER };
+enum { JAG_HI_NOW, JAG_HI_GPU, JAG_HI_LATER };
 extern u8 jagHiSampling;
 void jagSetHiSampling(u32 how);
 // With JAG_HI_LATER: the field's jobs' quarters, the part-th of parts of them, then the lines with jobs,
@@ -269,7 +270,7 @@ void jagSetHiSampling(u32 how);
 // must be done before the second begins; the parts of each may be done at once on different threads.
 void jagHiQuarters(u32 part, u32 parts);
 void jagHiApply(u32 part, u32 parts);
-// The field's jobs (tom.c):
+// The last field's jobs, valid until the machine runs again.
 // - A job is JAG_HI_JOB words: the pixel's address (bits 0-23), 16-bit pixels (24), its place in its
 //   phrase (25-27), whether the object is transparent (28) and how many of the object's lines are under
 //   its line, up to 2 (29-30); its phrase's address (0-23) and the
@@ -280,8 +281,19 @@ void jagHiApply(u32 part, u32 parts);
 //   JAG_HI_MAP halfwords, its two rows of the 2x line buffer one after the other: 0 where no job's
 //   quarter was drawn last, else (the job from the line's first, plus 1) << 2 | the quarter.
 // - The colour tables are JAG_CLUT entries each.
+// - A page of the record (HI_PAGE_BITS) written since hiDirty was last cleared is marked in it.
 enum { JAG_HI_JOB = 4, JAG_HI_LINE = 8, JAG_HI_MAP = 2 * 2 * JAG_LBUF, JAG_HI_JOBS = 1 << 18, JAG_HI_LINE_JOBS = 1 << 14, JAG_HI_CLUTS = 256,
 	JAG_CLUT = 256 };
+struct JagHiFrame {
+	const u32* jobs;
+	u32 jobCount;
+	const u32* lines;
+	u32 lineCount;
+	const u16* maps;
+	const u16* cluts;
+	u32 clutCount;
+};
+const struct JagHiFrame* jagHiFrame(void);
 // The field's sound: jagAudioCount stereo pairs at JAG_AUDIO_RATE.
 extern i16 jagAudio[JAG_AUDIO_MAX * 2];
 extern u32 jagAudioCount;
@@ -412,6 +424,7 @@ extern struct HiRec* hiRec;
 // Each 4 KB of the RAM: whether a pixel in it has had a record since the record began.
 enum { HI_PAGE_BITS = 12 };
 extern u8 hiPages[JAG_RAM_SIZE >> HI_PAGE_BITS];
+extern u8 hiDirty[JAG_RAM_SIZE >> HI_PAGE_BITS];
 void hiClear(void);
 // blitter.c: a pixel's other three quarters, q[1] to q[3], from its place (u, v) in source tex and the steps to its
 // right (hu, hv) and lower (wu, wv) neighbours' places, half way along each step taken; q[0] is the
@@ -420,6 +433,12 @@ void blitHiQuarters(u32 tex, i32 u, i32 v, i32 hu, i32 hv, i32 wu, i32 wv, bool 
 // Whether two recorded sources are the same picture (drawn with different shading, say).
 bool blitHiSameSource(u32 a, u32 b);
 void blitHiForget(void);
+// The recorded sources, for the GPU: how many there are, and source i (from 0) as JAG_HI_TEX words: its
+// base, its flags, its pattern, bit 0 BCOMPEN, 1 DCOMPEN and 2 shaded with the shade in bits 8-15, its
+// width, its pixels' bits and how far apart its phrases are.
+enum { JAG_HI_TEX = 8, JAG_HI_TEXES = 16384 };
+u32 blitHiTexCount(void);
+void blitHiTexWords(u32 i, u32 w[JAG_HI_TEX]);
 
 // cpu.c
 void cpuPower(void);
@@ -456,10 +475,12 @@ void dspBusWrite16(u32 a, u16 v, u16 mask);
 void tomInit(void);
 void tomPower(void);
 void tomHiBegin(void);
-// Called once a field with JAG_HI_LATER, when the picture's last line has been shown (or
-// else when the field ends), to do jagHiQuarters and jagHiApply; if there's none, the core does them
-// itself.
+// Called once a field with JAG_HI_GPU or JAG_HI_LATER, when the picture's last line has been shown (or
+// else when the field ends): the memory the field's jobs read, as it is then, is for taking. With
+// JAG_HI_LATER it does jagHiQuarters and jagHiApply; if there's none, the core does them itself.
 extern void (*jagHiSnapshot)(void);
+// CRY's 256 colours, each its red, green and blue in bytes 0 to 2, at full intensity (for the GPU).
+void tomCryColours(u32 out[256]);
 u16 tomRead16(u32 a, int who);
 void tomWrite16(u32 a, u16 v, u16 mask, int who);
 void tomHalfLine(void);

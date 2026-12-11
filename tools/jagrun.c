@@ -14,6 +14,9 @@
 //     -s n           write every nth frame as frame-NNNNN.ppm
 //     -2             draw the 2x picture too (its frames frame-NNNNN-2x.ppm); the hash stays the
 //                    console's picture and sound, and a second one is printed for the 2x picture
+//     -G             with -2, sample the 2x picture on a GPU (a GL or GLES context of its own, with
+//                    EGL), and hash and write the GPU's picture
+//     -g             the same, but only the frames written are read back from the GPU (for timing)
 //     -l threads     with -2, sample the 2x picture once it is done, on this many threads
 //     -o dir         where to write them (.)
 //     -a file        write the sound (16-bit stereo, 48000 Hz)
@@ -34,6 +37,10 @@
 
 #include "jag.h"
 #include "workers.h"
+#ifdef ARQ_JAG_GPU
+#include "gfx-egl.h"
+#include "higpu.h"
+#endif
 
 #include <fcntl.h>
 #include <stdio.h>
@@ -159,13 +166,34 @@ static void sampleLater(void) {
 	workersRun(applyPart, threads);
 }
 
+#ifdef ARQ_JAG_GPU
+static struct HiGpu* gpu;
+
+static void gpuSnapshot(void) {
+	hiGpuSnapshot(gpu);
+}
+#endif
+
+// The GPU's 2x picture, when it samples it (-G, -g), read back with its rows packed.
+static u32* gpuPicture;
+
+static double now(void) {
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (double) t.tv_sec + (double) t.tv_nsec / 1e9;
+}
+
 static void writeFrame(const char* dir, unsigned n) {
 	char path[1024];
 	snprintf(path, sizeof(path), "%s/frame-%05u.ppm", dir, n);
 	writePicture(path, jagVideo, jagVideoWidth, jagVideoHeight, JAG_VIDEO_WIDTH);
 	if (jagHiRes) {
 		snprintf(path, sizeof(path), "%s/frame-%05u-2x.ppm", dir, n);
-		writePicture(path, jagVideoHi, 2 * jagVideoWidth, 2 * jagVideoHeight, JAG_HI_WIDTH);
+		if (gpuPicture) {
+			writePicture(path, gpuPicture, 2 * jagVideoWidth, 2 * jagVideoHeight, 2 * jagVideoWidth);
+		} else {
+			writePicture(path, jagVideoHi, 2 * jagVideoWidth, 2 * jagVideoHeight, JAG_HI_WIDTH);
+		}
 	}
 }
 
@@ -228,6 +256,7 @@ int main(int argc, char** argv) {
 	} turn[16];
 	int mode = MODE_BALANCED;
 	bool pal = false, states = false, list = false, eeShow = false, hires = false;
+	int gpuRead = 0;  // -G 2: every frame read back from the GPU; -g 1: only those written
 	int eeBits = 0;
 	const char* link = NULL;
 	const char *bios = NULL, *dir = ".", *audio = NULL, *program = NULL, *ram = NULL, *eeprom = NULL;
@@ -246,6 +275,8 @@ int main(int argc, char** argv) {
 		} else if (!strcmp(argv[i], "-l") && i + 1 < argc) {
 			threads = atoi(argv[++i]);
 			threads = threads < 1 ? 1 : threads > 16 ? 16 : threads;
+		} else if (!strcmp(argv[i], "-G") || !strcmp(argv[i], "-g")) {
+			gpuRead = argv[i][1] == 'G' ? 2 : 1;
 		} else if (!strcmp(argv[i], "-l")) {
 			list = true;
 		} else if (!strcmp(argv[i], "-b") && i + 1 < argc) {
@@ -375,7 +406,30 @@ int main(int argc, char** argv) {
 			jagHiSnapshot = sampleLater;
 		}
 	}
+#ifdef ARQ_JAG_GPU
+	if (hires && gpuRead) {
+		char error[256] = "";
+		struct GfxEgl* egl = gfxEglCreate(false, error, sizeof(error));
+		GfxDevice* device = egl ? gfxEglDevice(egl, &(struct GfxGlOptions) { 0 }, error, sizeof(error)) : NULL;
+		gpu = device ? hiGpuCreate(device, error, sizeof(error)) : NULL;
+		if (!gpu || !hiGpuSamples(gpu)) {
+			fprintf(stderr, "jagrun: no GPU to sample on: %s\n", gpu ? "it has no compute programs" : error);
+			return 1;
+		}
+		printf("GPU: %s\n", gfxCaps(device)->renderer);
+		jagSetHiSampling(JAG_HI_GPU);
+		jagHiSnapshot = gpuSnapshot;
+		gpuPicture = malloc((size_t) JAG_HI_WIDTH * JAG_HI_HEIGHT * sizeof(u32));
+	}
+#else
+	if (gpuRead) {
+		fprintf(stderr, "jagrun: built without the GPU\n");
+		return 1;
+	}
+#endif
 	struct timespec begin, end;
+	double coreTime = 0, gpuTime = 0, waitTime = 0;
+	u64 jobs = 0, lines = 0;
 	clock_gettime(CLOCK_MONOTONIC, &begin);
 	for (unsigned n = 0; n < frames; n++) {
 		memset(jagPads, 0, sizeof(jagPads));
@@ -390,11 +444,35 @@ int main(int argc, char** argv) {
 				jagRotaryTurn[turn[t].port] += turn[t].turn;
 			}
 		}
+		double const t0 = now();
 		jagRunFrame();
+		coreTime += now() - t0;
 		for (u32 y = 0; y < jagVideoHeight; y++) {
 			hash = hashBytes(hash, jagVideo + y * JAG_VIDEO_WIDTH, jagVideoWidth * sizeof(u32));
 		}
 		hash = hashBytes(hash, jagAudio, jagAudioCount * 2 * sizeof(i16));
+#ifdef ARQ_JAG_GPU
+		if (gpu) {
+			int const w = (int) (2 * jagVideoWidth), h = (int) (2 * jagVideoHeight);
+			jobs += jagHiFrame()->jobCount;
+			lines += jagHiFrame()->lineCount;
+			double const t1 = now();
+			GfxTexture* picture = hiGpuPicture(gpu, true, w, h);
+			double const t2 = now();
+			gpuTime += t2 - t1;
+			bool const written = every && n % every == every - 1;
+			if (picture && (gpuRead == 2 || written)) {
+				if (!hiGpuRead(gpu, picture, w, h, gpuPicture)) {
+					fprintf(stderr, "jagrun: the GPU's picture didn't come back\n");
+					return 1;
+				}
+				hash2 = hashBytes(hash2, gpuPicture, (size_t) w * h * sizeof(u32));
+			}
+			// (a turn's stream is only used again after a flush)
+			gfxFlush(hiGpuDevice(gpu));
+			waitTime += now() - t2;
+		} else
+#endif
 		if (jagHiRes) {
 			for (u32 y = 0; y < 2 * jagVideoHeight; y++) {
 				hash2 = hashBytes(hash2, jagVideoHi + y * JAG_HI_WIDTH, 2 * jagVideoWidth * sizeof(u32));
@@ -424,6 +502,12 @@ int main(int argc, char** argv) {
 	if (jagHiRes) {
 		printf("2x hash %016llx\n", (unsigned long long) hash2);
 	}
+#ifdef ARQ_JAG_GPU
+	if (gpu) {
+		printf("GPU: core %.2f s, sending %.2f s, flushing and reading %.2f s; %llu jobs and %llu lines a frame\n", coreTime, gpuTime, waitTime,
+			(unsigned long long) (jobs / (frames ? frames : 1)), (unsigned long long) (lines / (frames ? frames : 1)));
+	}
+#endif
 	printf("68000 pc %06x  gpu pc %06x %s  dsp pc %06x %s\n", jag.cpu.m68k.r.pc, jag.gpu.pc, jag.gpu.go ? "running" : "stopped", jag.dsp.pc,
 		jag.dsp.go ? "running" : "stopped");
 	if (list) {

@@ -159,9 +159,12 @@ each pixel it copies from a picture it walks (a textured wall, floor or sprite),
 picture the pixel came from; the 2x picture samples each such pixel's other three quarters half way
 to its neighbours' places, and draws an object the object processor shrinks with the pixels and
 lines the console leaves out. Everything else is the console's picture enlarged. A texture the
-graphics processor draws by itself, not through the blitter, gains nothing. Those surfaces are sampled once
-the field's picture is done, on four threads beside the emulation: on a four-core Cortex-A55 handheld
-that takes two 2x test scenes from 17 to 31 and from 53 to 65 frames a second.
+graphics processor draws by itself, not through the blitter, gains nothing. The 2x Sampling option
+says where those surfaces are sampled, once the field's picture is done: CPU (the default) shares the
+work among four threads, GPU does it on the frontend's GPU and shows the picture from there. Both give
+the same picture. On a four-core Cortex-A55 handheld the threads take two 2x test scenes from 17 to
+31 and from 53 to 65 frames a second. GPU sampling was slower than the threads on every device tried
+(Mali-G52, the Pi 5's VideoCore VII and a Snapdragon 8 Gen 2's Adreno 740).
 
 ## Sources
 

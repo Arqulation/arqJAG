@@ -1,0 +1,84 @@
+#version 450
+// The jobs' quarters put in the 2x picture where the CPU drew the console's pixel: for each line with
+// jobs, each of the picture's columns is found in the 2x line buffer as convertLineHi (tom.c) finds it,
+// and where the map says a job's quarter was drawn last, its colour replaces the CPU's.
+
+layout(local_size_x = 64) in;
+
+// The jobs from word 0, then the lines (JAG_HI_LINE words each) from word lines, their maps (JAG_HI_MAP
+// halfwords each) from word maps and the colour tables (JAG_CLUT halfwords each) from word cluts.
+layout(std430, set = 0, binding = 0) readonly buffer Frame {
+	uint frame[];
+};
+layout(std430, set = 0, binding = 1) readonly buffer Quarters {
+	uvec4 quarters[];
+};
+// CRY's colours: red, green and blue in bytes 0 to 2, four to a vector.
+layout(std140, set = 0, binding = 2) uniform Cry {
+	uvec4 cry[64];
+};
+layout(set = 0, binding = 3, r32ui) uniform writeonly uimage2D picture;
+layout(push_constant) uniform Constants {
+	uint lines, maps, cluts;
+} c;
+
+const uint LBUF = 720u, MAP = 2u * 2u * LBUF;
+
+uint half16(uint at) {
+	return frame[at >> 1] >> ((at & 1u) * 16u) & 0xffffu;
+}
+
+uint cryColour(uint pix) {
+	uint e = pix >> 8;
+	uint w = cry[e >> 2][e & 3u], y = pix & 0xffu;
+	return ((w & 0xffu) * y >> 8) << 16 | ((w >> 8 & 0xffu) * y >> 8) << 8 | ((w >> 16 & 0xffu) * y >> 8);
+}
+
+uint rgb16(uint pix) {
+	uint r = pix >> 11, b = pix >> 6 & 31u, g = pix & 63u;
+	return (r << 3 | r >> 2) << 16 | (g << 2 | g >> 4) << 8 | (b << 3 | b >> 2);
+}
+
+// colourAt, for a 16-bit pixel.
+uint colourOf(uint pix, uint vmode) {
+	if ((vmode & 0x100u) != 0u) {
+		return (pix & 1u) != 0u ? rgb16(pix & 0xfffeu) : cryColour(pix);
+	}
+	return (vmode >> 1 & 3u) == 0u ? cryColour(pix) : rgb16(pix);
+}
+
+void main() {
+	uint line = gl_WorkGroupID.y, s = gl_WorkGroupID.z, col = gl_GlobalInvocationID.x;
+	uint l = c.lines + line * 8u;
+	uint row = frame[l], jobBase = frame[l + 1u], from = frame[l + 2u], to = frame[l + 3u], at = frame[l + 4u];
+	uint step = frame[l + 5u], limit = frame[l + 6u], vmode = frame[l + 7u];
+	uint x = from + col;
+	if (x >= to) {
+		return;
+	}
+	at += col * step;
+	if (at >= limit) {
+		return;
+	}
+	uint index = 2u * (at >> 4), part = at & 15u;
+	uint left = index, right = index + 1u;
+	if (step < 16u) {
+		left += uint(part >= 8u);
+		right = index + uint(part + step / 2u >= 8u);
+	}
+	uint map = c.maps * 2u + line * MAP + s * 2u * LBUF;
+	for (uint h = 0u; h < 2u; h++) {
+		uint m = half16(map + (h == 0u ? left : right));
+		if (m == 0u) {
+			continue;
+		}
+		uint job = jobBase + (m >> 2) - 1u;
+		uint v = quarters[job][m & 3u];
+		uint j0 = frame[4u * job], j3 = frame[4u * job + 3u];
+		if ((j0 >> 28 & 1u) != 0u && v == 0u) {
+			continue;
+		}
+		uint pix = (j0 >> 24 & 1u) != 0u ? v : half16(c.cluts * 2u + (j3 >> 24) * 256u + ((j3 >> 16 & 0xffu) | v));
+		imageStore(picture, ivec2(2u * x + h, 2u * row + s), uvec4(colourOf(pix, vmode)));
+	}
+}

@@ -79,6 +79,12 @@ void tomInit(void) {
 	}
 }
 
+void tomCryColours(u32 out[256]) {
+	for (u32 c = 0; c < 256; c++) {
+		out[c] = cryRed[c] | (u32) cryGreen[c] << 8 | (u32) cryRed[c ^ 0xf0] << 16;
+	}
+}
+
 // Red, green and blue each times the intensity over 256.
 static inline u32 cry(u16 pix) {
 	u64 const m = cryLanes[pix >> 8] * (pix & 0xff);
@@ -368,6 +374,7 @@ static u32 hiLineJobs[2];
 // is the count when the last one was kept.
 static u16 hiCluts[JAG_HI_CLUTS * JAG_CLUT];
 static u32 hiClutCount, hiClutWrites, hiClutKept;
+static struct JagHiFrame hiFrame;
 // With JAG_HI_LATER: each line's 2x line buffer (laid out as its map), its border and its width, kept
 // to be shown once the jobs are done, whether it has jobs and whether its two rows are the same; and
 // the jobs' quarters.
@@ -428,6 +435,11 @@ void tomHiBegin(void) {
 			hiMapUsed[w] = false;
 		}
 	}
+}
+
+const struct JagHiFrame* jagHiFrame(void) {
+	hiFrame = (struct JagHiFrame) { hiJobs, hiJobCount, hiLines, hiLineCount, hiMaps, hiCluts, hiClutCount };
+	return &hiFrame;
 }
 
 // The colour table as it is now, kept for the jobs: its index in hiCluts.
@@ -743,7 +755,7 @@ static void opBitmapHi(u64 p1, const u32 data[2], const u32 sub[2], const u32 be
 							continue;
 						}
 						// A job's quarter is mapped whether or not the console's pixel is drawn: where it
-						// is 0 in a transparent object, the job draws the quarter unless it is 0 too.
+						// is 0 in a transparent object, the GPU draws the quarter unless it is 0 too.
 						if (!trans || v0) {
 							hiPut(first, x, v0, depth, rmw, base);
 							if (mapped) {
@@ -1131,13 +1143,13 @@ static void hiDouble(u32 row, const u32* out) {
 
 // The jobs of the line just shown from the 2x line buffer kept (jagHiSampling), with what is needed to
 // find where their quarters were shown; a line shown otherwise drops its jobs. A line without jobs is
-// kept too. Returns whether it was kept.
+// kept only if always. Returns whether it was kept.
 static bool hiShown;
 
-static bool hiLineKeep(u32 row, u32 from, u32 to, u32 at, u32 step, u32 limit, u32 vmode) {
+static bool hiLineKeep(u32 row, u32 from, u32 to, u32 at, u32 step, u32 limit, u32 vmode, bool always) {
 	u32 const which = T.writing;
 	bool const jobs = hiJobCount != hiLineJobs[which];
-	if (hiLineCount == JAG_VIDEO_HEIGHT) {
+	if ((!jobs && !always) || hiLineCount == JAG_VIDEO_HEIGHT) {
 		return false;
 	}
 	u32* line = &hiLines[hiLineCount * JAG_HI_LINE];
@@ -1302,7 +1314,7 @@ static void showLineOf(void) {
 	}
 	hiKeep(T.writing);
 	// Done later, the line is kept and made when the jobs are done (jagHiApply), on their threads.
-	if (UNLIKELY(jagHiSampling == JAG_HI_LATER) && hiLineKeep(row, from, to, at, step, limit, vmode)) {
+	if (UNLIKELY(jagHiSampling == JAG_HI_LATER) && hiLineKeep(row, from, to, at, step, limit, vmode, true)) {
 		u32 const n = hiLineCount - 1;
 		bool const jobs = hiJobCount != hiLineJobs[T.writing], flat = hiFlat[T.writing] && !jobs;
 		memcpy(&hiBufs[(size_t) n * JAG_HI_MAP], hiLbuf[T.writing], flat ? sizeof(hiLbuf[T.writing][0]) : sizeof(hiLbuf[T.writing]));
@@ -1328,6 +1340,9 @@ static void showLineOf(void) {
 	}
 	if (flat) {
 		memcpy(hi, hi - JAG_HI_WIDTH, 2 * T.width * sizeof(u32));
+	}
+	if (UNLIKELY(jagHiSampling == JAG_HI_GPU)) {
+		hiLineKeep(row, from, to, at, step, limit, vmode, false);
 	}
 }
 

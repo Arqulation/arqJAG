@@ -1,0 +1,227 @@
+#version 450
+// The 2x picture's jobs (tom.c, opBitmapHi with JAG_HI_GPU): each recorded pixel's four quarters, worked
+// out as hiQuarters (tom.c) and blitHiQuarters (blitter.c) do on the CPU, from the record, the RAM and
+// the cartridge. hiQuarters' look-ups carried along a line (HiWalk) are made again for each pixel: they
+// give the same records.
+
+layout(local_size_x = 64) in;
+
+// The field's jobs (JAG_HI_JOB words each) from word 0.
+layout(std430, set = 0, binding = 0) readonly buffer Frame {
+	uint frame[];
+};
+// Three words for each byte of the RAM, a struct HiRec as the CPU keeps it (the tag in the low half of
+// the first word, the source in the high half, then u and v), then the sources (JAG_HI_TEX words each).
+layout(std430, set = 0, binding = 1) readonly buffer Records {
+	uint records[];
+};
+// The RAM, then the cartridge, bytes in the order they are in memory.
+layout(std430, set = 0, binding = 2) readonly buffer Memory {
+	uint memory[];
+};
+layout(std430, set = 0, binding = 3) writeonly buffer Quarters {
+	uvec4 quarters[];
+};
+layout(push_constant) uniform Constants {
+	uint jobs, texes, texCount, romSize;
+} c;
+
+const uint RAM = 0x200000u;
+
+uint byteAt(uint a) {
+	return memory[a >> 2] >> ((a & 3u) * 8u) & 0xffu;
+}
+
+// A pixel of 16 bits (at an even address, so in one word) or 8.
+uint pixelAt(uint a, bool wide) {
+	uint w = memory[a >> 2], s = (a & 3u) * 8u;
+	return wide ? (w >> s & 0xffu) << 8 | (w >> (s + 8u) & 0xffu) : w >> s & 0xffu;
+}
+
+struct Rec {
+	bool ok;
+	uint tex;
+	int u, v;
+};
+
+// hiLive: the record of the pixel of 8 or 16 bits at a, if it is still the pixel there.
+Rec live(uint a, bool wide) {
+	Rec r = Rec(false, 0u, 0, 0);
+	a &= 0xffffffu;
+	if (a + 2u > RAM) {
+		return r;
+	}
+	uint w = records[3u * a];
+	uint tex = w >> 16;
+	if (tex == 0u || (w & 0xffffu) != pixelAt(a, wide)) {
+		return r;
+	}
+	return Rec(true, tex, int(records[3u * a + 1u]), int(records[3u * a + 2u]));
+}
+
+uint texWord(uint t, uint i) {
+	return records[c.texes + (t - 1u) * 8u + i];
+}
+
+// blitHiSameSource
+bool sameSource(uint a, uint b) {
+	if (a == b) {
+		return true;
+	}
+	if (a == 0u || b == 0u || a > c.texCount || b > c.texCount) {
+		return false;
+	}
+	return texWord(a, 0u) == texWord(b, 0u) && texWord(a, 1u) == texWord(b, 1u);
+}
+
+struct Step {
+	bool ok;
+	int u, v;
+};
+
+const Step NONE = Step(false, 0, 0);
+
+// hiStep
+Step stepOf(Rec p, Rec n) {
+	if (p.ok && n.ok && (p.tex == n.tex || sameSource(p.tex, n.tex))) {
+		return Step(true, int(uint(n.u) - uint(p.u)), int(uint(n.v) - uint(p.v)));
+	}
+	return NONE;
+}
+
+// Signed division by a power of two, rounded toward zero as C's is.
+int divTo(int x, int shift) {
+	return x >= 0 ? x >> shift : -((-x) >> shift);
+}
+
+int magnitude(int x) {
+	return x < 0 ? -x : x;
+}
+
+// hiAlike
+bool alike(int a, int b) {
+	int tolerance = divTo(magnitude(a) + magnitude(b), 2) + 0x4000;
+	return a - b <= tolerance && b - a <= tolerance;
+}
+
+// hiNear
+bool near(Step s, Step after, Step before) {
+	if (!s.ok || s.u > 0x100000 || s.u < -0x100000 || s.v > 0x100000 || s.v < -0x100000) {
+		return false;
+	}
+	return (after.ok && alike(s.u, after.u) && alike(s.v, after.v)) || (before.ok && alike(s.u, before.u) && alike(s.v, before.v));
+}
+
+// hiLength, which is never more than 2^31.
+uint lengthOf(int u, int v) {
+	return max(uint(magnitude(u)), uint(magnitude(v)));
+}
+
+// hiAcross, with o the step the other way (to the neighbour ahead, or else from the one behind), its
+// 64-bit products made of 32-bit halves.
+bool acrossOk(Step s, Step o) {
+	if (!o.ok) {
+		return true;
+	}
+	int hi1, lo1, hi2, lo2;
+	imulExtended(s.u, o.v, hi1, lo1);
+	imulExtended(s.v, o.u, hi2, lo2);
+	uint lo = uint(lo1) - uint(lo2);
+	int hi = hi1 - hi2 - int(uint(lo1) < uint(lo2));
+	if (hi < 0) {
+		lo = ~lo + 1u;
+		hi = ~hi + int(lo == 0u);
+	}
+	uint h = lengthOf(s.u, s.v), w = lengthOf(o.u, o.v);
+	uint pHi, pLo;
+	umulExtended(h, w, pHi, pLo);
+	uint qHi = pHi >> 2, qLo = pLo >> 2 | pHi << 30;
+	return uint(hi) > qHi || (uint(hi) == qHi && lo >= qLo) || h <= w;
+}
+
+// A source's words for hiTexel, read once for the pixel.
+struct Source {
+	uint base, comp, pat, width, bpp, phrase;
+};
+
+// hiTexel: a texel of the source at (u, v), as the blit would have written it; fallback if it would have
+// left the pixel unwritten or can't be read.
+uint texel(Source t, int u, int v, uint fallback) {
+	uint x = uint(u) >> 16, y = uint(v >> 16) & 0xfffu;
+	uint offset = (y * t.width + x) * t.bpp;
+	uint a = (t.base + (offset >> 6) * t.phrase + ((offset & 63u) >> 3)) & 0xffffffu;
+	uint bytes = t.bpp >> 3, mask = (1u << t.bpp) - 1u;
+	uint at;
+	if (a + bytes <= RAM) {
+		at = a;
+	} else if (a >= 0x800000u && a - 0x800000u + bytes <= c.romSize) {
+		at = RAM + a - 0x800000u;
+	} else {
+		return fallback;
+	}
+	uint s = bytes == 1u ? byteAt(at) : byteAt(at) << 8 | byteAt(at + 1u);
+	if (((t.comp & 1u) != 0u && (s & 1u) == 0u) || ((t.comp & 2u) != 0u && s == (t.pat & mask))) {
+		return fallback;
+	}
+	if ((t.comp & 4u) != 0u) {
+		int shade = int(t.comp << 16) >> 24;
+		s = (s & ~0xffu) | uint(clamp(int(s & 0xffu) + shade, 0, 255));
+	}
+	return s & mask;
+}
+
+void main() {
+	uint i = gl_GlobalInvocationID.x;
+	if (i >= c.jobs) {
+		return;
+	}
+	uint j0 = frame[4u * i], j1 = frame[4u * i + 1u], next = frame[4u * i + 2u], value = frame[4u * i + 3u] & 0xffffu;
+	uint a = j0 & 0xffffffu, k = j0 >> 25 & 7u, below = j0 >> 29 & 3u, pa = j1 & 0xffffffu, pitch = j1 >> 24 & 7u;
+	bool wide = (j0 >> 24 & 1u) != 0u;
+	uint bytes = wide ? 2u : 1u, perPhrase = wide ? 4u : 8u, over = pitch * 8u;
+	uvec4 q = uvec4(value);
+	Rec p = live(a, wide);
+	if (!p.ok || p.tex > c.texCount) {
+		quarters[i] = q;
+		return;
+	}
+	// Across: the steps to the right, on from there, and from the left. Only the step taken and the one
+	// the other way is tested against are kept.
+	Step hStep, hOther;
+	bool hNear;
+	{
+		uint right = k + 1u < perPhrase ? a + bytes : pa + over;
+		uint right2 = k + 2u < perPhrase ? a + 2u * bytes : pa + over + (k + 2u - perPhrase) * bytes;
+		uint left = k != 0u ? a - bytes : pa - over + 8u - bytes;
+		Rec r = live(right, wide);
+		hStep = stepOf(p, r);
+		Step after = stepOf(r, live(right2, wide)), before = stepOf(live(left, wide), p);
+		hNear = near(hStep, after, before);
+		hOther = hStep.ok ? hStep : before;
+	}
+	// Down, the same way: not below the object's last line.
+	Step vStep, vOther;
+	bool vNear;
+	{
+		Rec b = below > 0u ? live(a + next, wide) : Rec(false, 0u, 0, 0);
+		vStep = stepOf(p, b);
+		Step after = below > 1u ? stepOf(b, live(a + 2u * next, wide)) : NONE, before = stepOf(live(a - next, wide), p);
+		vNear = near(vStep, after, before);
+		vOther = vStep.ok ? vStep : before;
+	}
+	bool across = hNear && acrossOk(hStep, vOther);
+	bool down = vNear && acrossOk(vStep, hOther);
+	if (across || down) {
+		uint t = (p.tex - 1u) * 8u + c.texes;
+		Source s = Source(records[t], records[t + 3u], records[t + 2u], records[t + 4u], records[t + 5u], records[t + 6u]);
+		int hu = divTo(hStep.u, 1), hv = divTo(hStep.v, 1), wu = divTo(vStep.u, 1), wv = divTo(vStep.v, 1);
+		if (across) {
+			q.y = texel(s, p.u + hu, p.v + hv, value);
+		}
+		if (down) {
+			q.z = texel(s, p.u + wu, p.v + wv, value);
+		}
+		q.w = across && down ? texel(s, p.u + hu + wu, p.v + hv + wv, value) : across ? q.y : q.z;
+	}
+	quarters[i] = q;
+}
