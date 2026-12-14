@@ -217,7 +217,5 @@ replays and the link cable are unaffected and it can be turned on and off at any
   memory `src/cpu.c` takes to compile (about 1.6 GB now).
 - **Sessions in the disc reader.** `libretro/libretro.c` reads a cue sheet's `REM SESSION` lines
   itself; they belong in Arqulators' disc reader, with the gap between sessions.
-- **The standalone app's Android icons** (`app/android-res`), after which `nightly.yml` can build
-  the app too (`app: true`).
 - **Cheats, achievements' memory map checked against a real set, rewind and run-ahead** in the
   app (states are already whole and deterministic).
