@@ -1031,10 +1031,13 @@ static inline u32 convertLine(u32* out, const u16* buffer, u32 x, u32 to, u32 at
 			out[x] = (high & 0xff) << 16 | (high >> 8) << 8 | (low & 0xff);
 		}
 	} else if (vmode & 0x100) {
-		// Variable mode: bit 0 says which each pixel is.
+		// Variable mode: bit 0 set, the pixel is RGB with green in bits 1 to 5; clear, it is coded as
+		// the mode says (the manual has CRY, as it would be with the mode CRY). A program that sets it
+		// with the mode RGB16 shows RGB16 everywhere: its palettes are 16-bit RGB with bit 0 as green's
+		// lowest, set in some colours of a ramp and clear in the next.
 		for (; x < to && at < limit; x++, at += step) {
 			u16 const pix = buffer[at >> 4];
-			out[x] = pix & 1 ? rgb16(pix & 0xfffe) : cry(pix);
+			out[x] = pix & 1 || mode ? rgb16(pix & 0xfffe) : cry(pix);
 		}
 	} else if (mode == 0 && !(step & 15) && at < limit) {
 		// Each column a whole number of the buffer's pixels on (the line's pixels as wide as the
@@ -1083,7 +1086,7 @@ static inline u32 colourAt(const u16* buffer, u32 index, u32 vmode) {
 	}
 	u16 const pix = buffer[index];
 	if (vmode & 0x100) {
-		return pix & 1 ? rgb16(pix & 0xfffe) : cry(pix);
+		return pix & 1 || mode ? rgb16(pix & 0xfffe) : cry(pix);
 	}
 	return mode == 0 ? cry(pix) : rgb16(pix);
 }

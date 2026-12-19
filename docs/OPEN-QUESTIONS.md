@@ -587,3 +587,18 @@ does (`src/jerry.c`, from `charTime` to `uartStatus`):
     with one bitmap and 23% with two, by the object processor's time on the line: the DSP's reads of
     Jerry's registers wait for it as its reads of RAM do. Here it spread by 2% until they did, and
     now by 10% and 20%. Not matched: three bitmaps (19).
+
+## The video's colour modes
+
+57. **Variable mode with the mode RGB16 (a source not followed).** The manual: with VMODE's VARMOD
+    set, bit 0 of each line buffer word chooses its coding; set, bits 1 to 5 are green, 6 to 10 blue
+    and 11 to 15 red; clear, the word "is treated as a CRY pixel", which it gives as the way to put
+    an RGB window on a CRY background. It says nothing of VARMOD with MODE other than CRY. A retail
+    platform game (all three of its versions here) and a homebrew shooter's demo set VARMOD with
+    MODE at RGB16, and their palettes are plain 16-bit RGB: ramps of colour in which bit 0 is
+    green's lowest bit, set in one colour and clear in the next. Read as CRY where the bit is clear,
+    every second colour of a ramp is far off, and title screens, menus and backgrounds come out
+    striped and speckled; the games plainly expect RGB throughout. The code reads a word with bit 0
+    clear as MODE says, CRY or RGB16, and one with it set as RGB with green in bits 1 to 5
+    (`convertLine` and `colourAt`, `src/tom.c`). With MODE at CRY that is the manual's rule, and of
+    the 93 cartridges here only those four change.
