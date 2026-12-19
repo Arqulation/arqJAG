@@ -709,8 +709,8 @@ bool retro_load_game(const struct retro_game_info* game) {
 			environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &m);
 		}
 	}
-	// The sound processor's wave table ROM, for whoever has read one out of a console; without it the
-	// tables are made from their formulas.
+	// The sound processor's wave table ROM: the core makes the tables from their formulas, and a copy in
+	// the system folder is used in their place.
 	size_t waveSize = 0;
 	uint8_t* wave = arqSystemFile(environ_cb, "jagwave.rom", &waveSize);
 	if (wave) {

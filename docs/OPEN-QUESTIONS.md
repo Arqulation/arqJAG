@@ -250,8 +250,14 @@ with Jerry's timer, which runs here as it is (56).
 25. **A cartridge image without its first 2000 bytes** (some are kept that way: the boot ROM's
     check data and the header are missing, and the file is that much short of a power of two) is
     loaded with its code at 802000 behind a header made for it (`jagLoad`, `src/jag.c`).
-26. **The wave table ROM.** With no dump, the eight tables are made from formulas (sines and their
-    sums, a triangle, noise). A program that plays them will sound close but not the same.
+26. **The wave table ROM.** The tables are made from formulas (`src/jerry.c`) that give the
+    console's numbers for six of the eight: sample n of 128 at angle n + 1, truncated; the triangle
+    512 a step from the middle less one; the amplitude-modulated sine scaled by (n + 1) / 100; the
+    sine and second harmonic at half scale each; the spike 8192 a step less one; the chirp a sine
+    rising linearly from 1 to 31 turns a table (one sample a step out). The two noises are no
+    formula's, so they are noise of the same loudness and spread. Tables made only from the waves'
+    names sounded close for a plain tone but not for a program that makes its instruments by
+    frequency modulation through them: the different numbers turned its tones to hiss.
 27. **The 68000.** Every interrupt is level 2 through vector 64 (the manual). The acknowledge is
     taken as an ordinary bus cycle of four clocks, Tom answering with the vector. TAS writes its
     result back: cartridges keep their busy flags with it.

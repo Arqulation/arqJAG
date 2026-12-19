@@ -116,7 +116,7 @@ Jaguar CD discs (`.cue`, `.chd`). The system folder may hold:
 |---|---|
 | `jagboot.rom` | The console's boot ROM (128 KB). Optional: without it, or with the Boot ROM option off, the core sets the console up itself and starts the game |
 | `jagcd.rom` | The CD unit's ROM. Needed to start a disc |
-| `jagwave.rom` | The sound processor's wave table ROM (4 KB), if you have read one out. Without it the tables are made from their formulas |
+| `jagwave.rom` | The sound processor's wave table ROM (4 KB). Not needed: the core makes the tables from formulas that give the console's numbers (its two noise tables, noise like them), and a file here is used in their place |
 
 The cartridge's EEPROM is the save file: 128 bytes, or 512 bytes or 2 KB for the few aftermarket
 cartridges that have a larger part. The Save Chip option, left on Auto, knows those; for any other

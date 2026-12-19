@@ -699,47 +699,66 @@ void jerryWrite16(u32 a, u16 v, u16 mask, int who) {
 	}
 }
 
-// ---- The wave table ROM: eight waves of 128 samples, each sample a long. Without a copy of the ROM
-// these are made from what the manual calls them, so they are the right shapes and not the ROM's
-// numbers.
+// ---- The wave table ROM: eight waves of 128 samples, signed 16-bit and read as longs (the manual's
+// list of them). Programs that make their instruments by frequency modulation through these tables
+// need the console's numbers, not just the right shapes, and these formulas give them: the triangle,
+// sines, spike and chirp are the console's to the last bit (the chirp but for one sample, a step out)
+// with sample n of 128 at angle n + 1. The console's two noises are numbers no formula makes, so these
+// are noise of the same loudness and spread: a sum of four even draws.
 
-// A sine of a 128-step circle, to 15 bits, in whole numbers so every host makes the same table.
-static i32 sine128(u32 step) {
-	step &= 127;
-	u32 const quarter = step & 31;
-	// The angle in the first quarter, as a 2.30 fraction of a radian: (pi / 2) * (n / 32).
-	i64 const x = (i64) (step & 32 ? 32 - quarter : quarter) * 52707179;  // 2^30 * pi / 64
-	i64 const x2 = x * x >> 30;
-	// x - x^3/6 + x^5/120 - x^7/5040
-	i64 term = x, sum = x;
-	term = term * x2 >> 30;
-	sum -= term / 6;
-	term = term * x2 >> 30;
-	sum += term / 120;
-	term = term * x2 >> 30;
-	sum -= term / 5040;
-	i32 const value = (i32) (sum * 32767 >> 30);
-	return step & 64 ? -value : value;
+// sin(pi * m / den), den a power of two: the angle folded into the first quarter in whole numbers (so
+// the quarter points are exact), then a series in doubles, the same on every host.
+static double sinTurn(u32 m, u32 den) {
+	m %= 2 * den;
+	double sign = 1;
+	if (m >= den) {
+		m -= den;
+		sign = -1;
+	}
+	if (2 * m > den) {
+		m = den - m;
+	}
+	if (2 * m == den) {
+		return sign;
+	}
+	double const x = 3.14159265358979323846 * m / den, x2 = x * x;
+	double term = x, sum = x;
+	for (int k = 2; k <= 18; k += 2) {
+		term *= -x2 / (k * (k + 1));
+		sum += term;
+	}
+	return sign * sum;
+}
+
+// The console's triangle: 512 a step from the middle, a step less than that away from it.
+static i32 waveTriangle(u32 i) {
+	i32 const k = i < 64 ? (i32) i - 31 : 95 - (i32) i;
+	return k > 0 ? 512 * k - 1 : k < 0 ? 512 * k + 1 : 0;
 }
 
 void jerryInit(void) {
 	u32 noise = 0x1f2e3d4c;
 	for (u32 i = 0; i < 128; i++) {
-		i32 const triangle = i < 32 ? (i32) i * 1023 : i < 96 ? (i32) (64 - i) * 1023 : (i32) (i - 128) * 1023;
-		noise = noise * 1664525 + 1013904223;
-		i32 const hiss = (i32) (noise >> 16 & 0xffff) - 32768;
-		jagWaveRom[i] = triangle;
-		jagWaveRom[128 + i] = sine128(i);
-		jagWaveRom[256 + i] = sine128(i) * (sine128(i / 2) < 0 ? -sine128(i / 2) : sine128(i / 2)) / 32767;
-		jagWaveRom[384 + i] = (sine128(i) + sine128(2 * i)) / 2;
-		jagWaveRom[512 + i] = sine128(i * i / 16);
-		jagWaveRom[640 + i] = triangle * 3 / 4 + hiss / 4;
-		jagWaveRom[768 + i] = i == 0 ? 32767 : 0;
-		jagWaveRom[896 + i] = hiss;
+		u32 const n = i + 1;
+		i32 hiss[2] = { 0, 0 };
+		for (int k = 0; k < 8; k++) {
+			noise = noise * 1664525 + 1013904223;
+			hiss[k & 1] += (i32) (noise >> 16) - 32768;
+		}
+		i32 const spike = 4 - (i32) (i > 63 ? i - 63 : 63 - i);
+		jagWaveRom[i] = waveTriangle(i);
+		jagWaveRom[128 + i] = (i32) (32767 * sinTurn(n, 64));
+		jagWaveRom[256 + i] = (i32) (32767 * sinTurn(n, 64) * n / 100);
+		jagWaveRom[384 + i] = (i32) (16383.5 * (sinTurn(n, 64) + sinTurn(2 * n, 64)));
+		jagWaveRom[512 + i] = (i32) (32767 * sinTurn(256 * n + 30 * n * n, 16384));
+		jagWaveRom[640 + i] = waveTriangle(i) * 952 / 1000 + hiss[1] / 73;
+		jagWaveRom[768 + i] = spike > 0 ? 8192 * spike - 1 : 0;
+		jagWaveRom[896 + i] = hiss[0] * 13 / 72;
 	}
 }
 
-// A copy of the ROM: 4096 bytes, each long big-endian.
+// Another copy of the ROM from the system folder, in place of the one above: 4096 bytes, each long
+// big-endian.
 void jagSetWaveRom(const u8* rom, size_t size) {
 	for (u32 i = 0; i < 1024 && 4 * i + 3 < size; i++) {
 		jagWaveRom[i] = (i32) ((u32) rom[4 * i] << 24 | (u32) rom[4 * i + 1] << 16 | (u32) rom[4 * i + 2] << 8 | rom[4 * i + 3]);
