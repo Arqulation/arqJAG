@@ -19,7 +19,8 @@ work.
 - **The CD unit.** Its ROM reads a disc, checks it and starts it, and discs load and play their
   own video, from cue sheets and from CHD images alike, and its save memory keeps what the ROM puts
   there. Left: the subcode, data errors, seek times, a cartridge in the unit's slot, more than one
-  disc. Sessions come from a
+  disc; no disc in the set uses the subcode or needs a second disc, and nothing here describes either
+  (open question 39). Sessions come from a
   cue sheet's REM SESSION lines, a CHD's session entries, or the header the unit's ROM looks for;
   Arqulators' disc reader could give them to every core (`docs/OPEN-QUESTIONS.md`, entries 33 to
   39).

@@ -394,8 +394,12 @@ so much of this is held to by that check; the rest is marked.
     chdman 0.285, which writes none, takes the header route. A CHD with such an entry added by
     hand before its third track gives the same pictures as its cue sheet.
 39. **Not done.** The subcode (its interrupts and data registers), data errors, a cartridge in the
-    unit's slot, and seek and spin-up times. The unit's ROM sets the subcode's control register once
-    and never reads its data, so the ROM doesn't show how the data registers are laid out.
+    unit's slot, seek and spin-up times, and a disc changed while the unit runs. No document here
+    describes the subcode's registers or what the drive answers when its lid opens. The unit's ROM
+    never reads the subcode's data, and none of the 28 discs, run for 9,000 fields each with buttons
+    pressed now and then, read or wrote any of the subcode's registers or anything past BUTCH + 2C,
+    or sent the drive a command not listed in entry 35; no disc in the set comes on more than one
+    disc. So nothing here would show whether a layout made up for them was right, and none is made.
     The unit's save memory is a 93C46 (64 words) at BUTCH + 2C, worked through the low word
     by the unit's ROM. No document here describes it, so it is made as the ROM uses it: bit 0 the
     chip select, low for selected (the ROM writes 0, 1, 0 to it before each command), bit 1 the
