@@ -554,8 +554,12 @@ static void bootVideo(void) {
 
 void jagPower(bool pal, int mode) {
 	struct Eeprom const eeprom = jag.jerry.eeprom;
+	// The CD unit's save memory keeps what it holds too (cdPower settles the rest).
+	u8 unitSave[128];
+	memcpy(unitSave, jag.cd.eeprom.data, sizeof(unitSave));
 	u8 const cd = jag.cd.present;
 	memset(&jag, 0, sizeof(jag));
+	memcpy(jag.cd.eeprom.data, unitSave, sizeof(unitSave));
 	jag.jerry.eeprom = eeprom;
 	jag.jerry.eeprom.state = 0;
 	jag.jerry.eeprom.count = 0;
@@ -669,6 +673,8 @@ bool jagStateLoad(const void* from, size_t size) {
 		jag.jerry.eeprom.addressBits = 6;
 	}
 	jag.jerry.eeprom.words = (u16) (1u << jag.jerry.eeprom.addressBits);
+	jag.cd.eeprom.addressBits = 6;
+	jag.cd.eeprom.words = 64;
 	gpuFlush();
 	dspFlush();
 	tomLoaded();

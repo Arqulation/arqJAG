@@ -393,9 +393,20 @@ so much of this is held to by that check; the rest is marked.
     entries, before a session's first track, and the core reads that (`chdSessions`); a CHD from
     chdman 0.285, which writes none, takes the header route. A CHD with such an entry added by
     hand before its third track gives the same pictures as its cue sheet.
-39. **Not done.** The subcode (its interrupts and data registers), data errors, the unit's own
-    save memory (a serial EEPROM at BUTCH + 2C, which reads as nothing), a cartridge in the unit's
-    slot, and seek and spin-up times.
+39. **Not done.** The subcode (its interrupts and data registers), data errors, a cartridge in the
+    unit's slot, and seek and spin-up times. The unit's ROM sets the subcode's control register once
+    and never reads its data, so the ROM doesn't show how the data registers are laid out.
+    The unit's save memory is a 93C46 (64 words) at BUTCH + 2C, worked through the low word
+    by the unit's ROM. No document here describes it, so it is made as the ROM uses it: bit 0 the
+    chip select, low for selected (the ROM writes 0, 1, 0 to it before each command), bit 1 the
+    clock (a bit goes in when it rises), bit 2 the data in, and bit 3 the data out, read after each
+    of a read's 16 clocks. A write is followed by a select and a wait for bit 3 to rise, up to 32768
+    reads. The commands are the chip's own (the cartridge's EEPROM, entry 22), and the same code
+    works both. The ROM keeps a few words there under a checksum and writes two of them at start-up;
+    with the chip reading as nothing its writes ran out their whole wait, and a disc started about
+    150 fields later than it does now. With a disc it is the frontend's save memory
+    in place of the cartridge's EEPROM, whose lines reach no chip with the unit in the slot (the
+    unit's ROM never uses them).
 
 ## Cartridge images and what is on the cartridge
 

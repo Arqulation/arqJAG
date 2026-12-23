@@ -721,6 +721,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	const char* eeprom = optionValue(environ_cb, "arq_jag_eeprom");
 	memset(jag.jerry.eeprom.data, 0xff, sizeof(jag.jerry.eeprom.data));
 	jag.jerry.eeprom.dirty = 0;
+	memset(jag.cd.eeprom.data, 0xff, sizeof(jag.cd.eeprom.data));
 	jagSetEeprom(!eeprom ? 0 : !strcmp(eeprom, "2048") ? 10 : !strcmp(eeprom, "512") ? 8 : !strcmp(eeprom, "128") ? 6 : 0);
 	const char* delay = optionValue(environ_cb, "arq_jag_link_delay");
 	linkDelay = delay && atoi(delay) >= 1 && atoi(delay) <= 12 ? (u32) atoi(delay) : 2;
@@ -906,11 +907,19 @@ void retro_cheat_set(unsigned index, bool enabled, const char* code) {
 	(void) code;
 }
 
-// The cartridge's EEPROM is the game's save; the console's RAM is there for achievements.
+// The cartridge's EEPROM is the game's save, and with a disc the CD unit's own save memory (the
+// console's EEPROM lines reach no chip then: the unit's ROM never uses them); the console's RAM is there
+// for achievements.
 void* retro_get_memory_data(unsigned id) {
-	return id == RETRO_MEMORY_SAVE_RAM ? (void*) jag.jerry.eeprom.data : id == RETRO_MEMORY_SYSTEM_RAM ? (void*) jag.ram : NULL;
+	if (id == RETRO_MEMORY_SAVE_RAM) {
+		return jag.cd.present ? (void*) jag.cd.eeprom.data : (void*) jag.jerry.eeprom.data;
+	}
+	return id == RETRO_MEMORY_SYSTEM_RAM ? (void*) jag.ram : NULL;
 }
 
 size_t retro_get_memory_size(unsigned id) {
-	return id == RETRO_MEMORY_SAVE_RAM ? (size_t) jag.jerry.eeprom.words * 2 : id == RETRO_MEMORY_SYSTEM_RAM ? JAG_RAM_SIZE : 0;
+	if (id == RETRO_MEMORY_SAVE_RAM) {
+		return jag.cd.present ? (size_t) jag.cd.eeprom.words * 2 : (size_t) jag.jerry.eeprom.words * 2;
+	}
+	return id == RETRO_MEMORY_SYSTEM_RAM ? JAG_RAM_SIZE : 0;
 }

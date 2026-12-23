@@ -208,6 +208,7 @@ u16 cdRead16(u32 a, int who) {
 		break;
 	case 0x10: v = C.i2cntrl | (C.fifoCount ? 0x10 : 0); break;
 	case 0x14: v = C.sbcntrl; break;
+	case 0x2c: v = (u32) C.eeprom.out << 3 | (C.eeLines & 7); break;  // the save memory's data out in bit 3
 	case 0x24:
 	case 0x28:
 		// The FIFO's oldest long, which the read of its low word takes out (both addresses read the one FIFO).
@@ -253,6 +254,23 @@ void cdWrite16(u32 a, u16 v, u16 mask, int who) {
 	// Bit 4 says the FIFO holds something: it is read, not kept (the unit's program writes back what it read).
 	case 0x10: C.i2cntrl = ((C.i2cntrl & keep) | put) & ~0x10u; break;
 	case 0x14: C.sbcntrl = (C.sbcntrl & keep) | put; break;
+	case 0x2c:
+		// The save memory, worked by its lines in the low word as the unit's ROM does it (a write of
+		// 0, 1, 0 to bit 0 before each command; each bit put in bit 2, then the clock in bit 1 raised and
+		// lowered; 16 clocks to read a word out of bit 3). A command starts when the chip is selected
+		// again, and a bit goes in when the clock rises.
+		if (a & 2 && mask & 0xff) {
+			u8 const was = C.eeLines, now = (u8) (v & 7);
+			C.eeLines = now;
+			if ((was & 1) && !(now & 1)) {
+				jagEeSelect(&C.eeprom);
+			}
+			if (!(now & 1) && !(was & 2) && (now & 2)) {
+				C.eeprom.in = now >> 2 & 1;
+				jagEeClock(&C.eeprom);
+			}
+		}
+		break;
 	default: break;
 	}
 }
@@ -260,4 +278,13 @@ void cdWrite16(u32 a, u16 v, u16 mask, int who) {
 void cdPower(void) {
 	C.mode = 1;  // single speed, audio
 	C.sectorAt = 2352;
+	// The save memory: 64 words, locked, not selected.
+	C.eeprom.words = 64;
+	C.eeprom.addressBits = 6;
+	C.eeprom.guessed = 0;
+	C.eeprom.state = 0;
+	C.eeprom.count = 0;
+	C.eeprom.writable = 0;
+	C.eeprom.out = 1;
+	C.eeLines = 1;
 }

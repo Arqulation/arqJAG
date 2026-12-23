@@ -170,6 +170,10 @@ struct Butch {
 	u16 fifo[32];
 	u8 fifoAt, fifoCount;
 	u8 tocAt, tocEnd, tocSession;  // a long table of contents being answered
+	// The unit's save memory, a 93C46 at BUTCH + 2C: what was last written there (bit 0 its chip
+	// select, low for selected; bit 1 its clock; bit 2 its data in) and the chip (cd.c).
+	u8 eeLines;
+	struct Eeprom eeprom;
 };
 
 // How long the 68000 and the RISC processors run apart. In Fast, after the 68000 writes to either
@@ -479,6 +483,8 @@ void blitWrite32(u32 a, u32 v, int who);
 // jerry.c
 void jerryInit(void);
 void jerryPower(void);
+void jagEeSelect(struct Eeprom* e);
+void jagEeClock(struct Eeprom* e);
 void jerryUartSent(void);
 void jerryUartArrived(void);
 void jerryUartSlice(void);

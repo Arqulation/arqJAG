@@ -348,7 +348,8 @@ static u16 uartStatus(void) {
 // ---- The EEPROM: a 93C46 (or a bigger one of its family) on the first controller port's lines. Any
 // access at F15000 is its chip select, any at F14800 a clock pulse; its data in is the controller
 // register's bit 0 as written and its data out that bit as read. A command is a start bit, two bits
-// of what to do, and an address, the most significant bit first.
+// of what to do, and an address, the most significant bit first. The CD unit's own 93C46 (cd.c)
+// goes through the same two functions.
 
 enum { EE_IDLE, EE_START, EE_COMMAND, EE_READ, EE_WRITE, EE_WRITE_ALL, EE_UNLOCKED };
 
@@ -364,8 +365,7 @@ static inline void eeStore(struct Eeprom* e, u32 n, u16 v) {
 	e->dirty = 1;
 }
 
-static void eeSelect(void) {
-	struct Eeprom* e = &J.eeprom;
+void jagEeSelect(struct Eeprom* e) {
 	// A size not known from the program is settled by its first unlock: the clocks it gives after the
 	// part has the command are the address bits a 93C46 doesn't have.
 	if (e->state == EE_UNLOCKED && e->guessed) {
@@ -379,8 +379,7 @@ static void eeSelect(void) {
 	e->out = 1;
 }
 
-static void eeClock(void) {
-	struct Eeprom* e = &J.eeprom;
+void jagEeClock(struct Eeprom* e) {
 	u32 const in = e->in;
 	switch (e->state) {
 	case EE_START:
@@ -578,11 +577,11 @@ u16 jerryRead16(u32 a, int who) {
 		return dspBusRead16(a);
 	}
 	if (off >= 0x4800 && off < 0x5000) {
-		eeClock();
+		jagEeClock(&J.eeprom);
 		return 0xffff;
 	}
 	if (off >= 0x5000 && off < 0x6000) {
-		eeSelect();
+		jagEeSelect(&J.eeprom);
 		return 0xffff;
 	}
 	switch (off) {
@@ -628,11 +627,11 @@ void jerryWrite16(u32 a, u16 v, u16 mask, int who) {
 		if (mask & 1) {
 			J.eeprom.in = v & 1;
 		}
-		eeClock();
+		jagEeClock(&J.eeprom);
 		return;
 	}
 	if (off >= 0x5000 && off < 0x6000) {
-		eeSelect();
+		jagEeSelect(&J.eeprom);
 		return;
 	}
 	switch (off) {
