@@ -275,6 +275,8 @@ static void linkTick(void) {
 	}
 }
 
+static void giveDiscControl(retro_environment_t cb);
+
 void retro_set_environment(retro_environment_t cb) {
 	environ_cb = cb;
 	struct retro_log_callback log;
@@ -283,6 +285,7 @@ void retro_set_environment(retro_environment_t cb) {
 	}
 	bool noGame = false;
 	cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &noGame);
+	giveDiscControl(cb);
 	optionsGive(cb, &options);
 }
 
@@ -321,7 +324,7 @@ void retro_get_system_info(struct retro_system_info* info) {
 	memset(info, 0, sizeof(*info));
 	info->library_name = "arqJAG";
 	info->library_version = ARQ_JAG_VERSION;
-	info->valid_extensions = "j64|jag|rom|abs|cof|prg|bin|cue|chd";
+	info->valid_extensions = "j64|jag|rom|abs|cof|prg|bin|cue|chd|m3u";
 	info->need_fullpath = true;
 	info->block_extract = false;
 }
@@ -603,6 +606,147 @@ static void readToc(const char* path) {
 	jagCdToc.sessions = (u8) (session + 1);
 }
 
+// ---- Discs: an .m3u's, swapped with the lid open
+
+static char gamePath[4096];
+static int discs, discIndex;
+static bool lidOpen;
+
+// The index'th disc of an .m3u, beside it unless the list gives a whole path (a list saved with a
+// byte order mark, spaces round a name or Windows' backslashes read as Arqulators' disc reader reads
+// them). The image's own path is wanted, not only the disc: its sessions come from its cue sheet or CHD.
+static bool m3uEntry(const char* list, int index, char* out, size_t size) {
+	FILE* f = fopen(list, "r");
+	if (!f) {
+		return false;
+	}
+	char line[1024];
+	int n = 0;
+	bool found = false, first = true;
+	while (!found && fgets(line, sizeof(line), f)) {
+		line[strcspn(line, "\r\n")] = 0;
+		char* name = line;
+		if (first && !strncmp(name, "\xEF\xBB\xBF", 3)) {
+			name += 3;
+		}
+		first = false;
+		while (*name == ' ' || *name == '\t') {
+			name++;
+		}
+		size_t length = strlen(name);
+		while (length && (name[length - 1] == ' ' || name[length - 1] == '\t')) {
+			name[--length] = 0;
+		}
+		for (char* c = name; *c; c++) {
+			*c = *c == '\\' ? '/' : *c;
+		}
+		if (!name[0] || name[0] == '#' || n++ != index) {
+			continue;
+		}
+		const char* slash = strrchr(list, '/');
+		if (name[0] == '/' || !slash) {
+			snprintf(out, size, "%s", name);
+		} else {
+			snprintf(out, size, "%.*s/%s", (int) (slash - list), list, name);
+		}
+		found = true;
+	}
+	fclose(f);
+	return found;
+}
+
+static bool openDisc(int index) {
+	char entry[4096];
+	const char* image = gamePath;
+	if (arqHasExtension(gamePath, "m3u")) {
+		if (!m3uEntry(gamePath, index, entry, sizeof(entry))) {
+			return false;
+		}
+		image = entry;
+	}
+	disc = discOpen(image);
+	if (!disc) {
+		return false;
+	}
+	readToc(image);
+	return true;
+}
+
+static bool setEject(bool eject) {
+	if (!loaded || !jag.cd.present) {
+		return false;
+	}
+	if (eject == lidOpen) {
+		return true;
+	}
+	lidOpen = eject;
+	if (eject) {
+		cdLid(true);
+		discClose(disc);
+		disc = NULL;
+		memset(&jagCdToc, 0, sizeof(jagCdToc));
+		gaps = 0;
+	} else {
+		openDisc(discIndex);  // none, if it can't be read
+		cdLid(false);
+	}
+	return true;
+}
+
+static bool getEject(void) {
+	return lidOpen;
+}
+
+static unsigned getImageIndex(void) {
+	return (unsigned) discIndex;
+}
+
+static bool setImageIndex(unsigned index) {
+	// (one past the last: no disc)
+	if (!lidOpen || index > (unsigned) discs) {
+		return false;
+	}
+	discIndex = (int) index;
+	return true;
+}
+
+static unsigned getNumImages(void) {
+	return (unsigned) discs;
+}
+
+static bool replaceImage(unsigned index, const struct retro_game_info* info) {
+	(void) index;
+	(void) info;
+	return false;
+}
+
+static bool addImage(void) {
+	return false;
+}
+
+static bool imagePath(unsigned index, char* path, size_t size) {
+	if (index >= (unsigned) discs || !gamePath[0]) {
+		return false;
+	}
+	if (!arqHasExtension(gamePath, "m3u")) {
+		snprintf(path, size, "%s", gamePath);
+		return true;
+	}
+	return m3uEntry(gamePath, (int) index, path, size);
+}
+
+static void giveDiscControl(retro_environment_t cb) {
+	static struct retro_disk_control_ext_callback discControl = {
+		setEject, getEject, getImageIndex, setImageIndex, getNumImages, replaceImage, addImage, NULL, imagePath, NULL,
+	};
+	if (!cb(RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE, &discControl)) {
+		static struct retro_disk_control_callback plain = {
+			setEject, getEject, getImageIndex, setImageIndex, getNumImages, replaceImage, addImage,
+		};
+		cb(RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE, &plain);
+	}
+}
+
 // ---- Loading
 
 static bool nameHas(const char* path, const char* word) {
@@ -664,20 +808,27 @@ bool retro_load_game(const struct retro_game_info* game) {
 	memset(&jagCdToc, 0, sizeof(jagCdToc));
 	size_t size = 0;
 	uint8_t* data;
-	if (arqHasExtension(path, "cue") || arqHasExtension(path, "chd")) {
+	discs = discIndex = 0;
+	lidOpen = false;
+	if (arqHasExtension(path, "cue") || arqHasExtension(path, "chd") || arqHasExtension(path, "m3u")) {
 		// A disc: the CD unit, with its own ROM where a cartridge would be.
 		data = arqSystemFile(environ_cb, "jagcd.rom", &size);
 		if (!data) {
 			arqLoadError(environ_cb, log_cb, "arqJAG", "a Jaguar CD disc needs the CD unit's ROM, jagcd.rom, in the system folder");
 			return false;
 		}
-		disc = discOpen(path);
-		if (!disc) {
+		snprintf(gamePath, sizeof(gamePath), "%s", path);
+		discs = 1;
+		if (arqHasExtension(path, "m3u")) {
+			char entry[4096];
+			for (discs = 0; m3uEntry(path, discs, entry, sizeof(entry)); discs++) {
+			}
+		}
+		if (!discs || !openDisc(0)) {
 			free(data);
 			arqLoadError(environ_cb, log_cb, "arqJAG", "the disc image couldn't be opened");
 			return false;
 		}
-		readToc(path);
 		jagCdRead = readSector;
 		jag.cd.present = 1;
 	} else {

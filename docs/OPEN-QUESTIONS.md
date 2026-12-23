@@ -393,13 +393,19 @@ so much of this is held to by that check; the rest is marked.
     entries, before a session's first track, and the core reads that (`chdSessions`); a CHD from
     chdman 0.285, which writes none, takes the header route. A CHD with such an entry added by
     hand before its third track gives the same pictures as its cue sheet.
-39. **Not done.** The subcode (its interrupts and data registers), data errors, a cartridge in the
-    unit's slot, seek and spin-up times, and a disc changed while the unit runs. No document here
-    describes the subcode's registers or what the drive answers when its lid opens. The unit's ROM
+39. **Not done, or guessed.** The subcode (its interrupts and data registers), data errors, a
+    cartridge in the unit's slot and seek and spin-up times are not made. No document here
+    describes the subcode's registers or what the drive answers when its lid opens. A disc can be
+    changed while the unit runs (the libretro core takes an .m3u list of discs, swapped with the
+    lid open), on a guess kept small: with the lid open the drive stops what it was doing and has
+    no disc, so a request for the table of contents gets the answer it gets with none (0400), and
+    with the lid shut it has the new disc's table for whoever asks again. Nothing tells a program
+    that the lid moved. The unit's ROM
     never reads the subcode's data, and none of the 28 discs, run for 9,000 fields each with buttons
     pressed now and then, read or wrote any of the subcode's registers or anything past BUTCH + 2C,
     or sent the drive a command not listed in entry 35; no disc in the set comes on more than one
-    disc. So nothing here would show whether a layout made up for them was right, and none is made.
+    disc. So nothing here would show whether a layout made up for the subcode was right, or whether
+    the guess at the lid is.
     The unit's save memory is a 93C46 (64 words) at BUTCH + 2C, worked through the low word
     by the unit's ROM. No document here describes it, so it is made as the ROM uses it: bit 0 the
     chip select, low for selected (the ROM writes 0, 1, 0 to it before each command), bit 1 the

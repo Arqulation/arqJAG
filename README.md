@@ -19,7 +19,7 @@ was made without one, and `docs/ROADMAP.md` what is left to do.
 | Blitter | One loop that every pixel can go through: both address generators, the logic function, pattern and source data, bit and data comparators, Z buffer, Gouraud shading, clipping. A fill with the pattern or a copy with nothing to test, along a row of the RAM, has a loop of its own that writes the same pixels |
 | Video | Tom's timing registers set the picture's size and rate; CRY, RGB16, mixed and 24-bit modes |
 | Jerry | Both timers, the serial sound port to two 16-bit DACs, the controllers, the cartridge's EEPROM |
-| CD unit | Butch's registers, the drive's commands, the table of contents with its sessions, data and sound through the FIFO and the serial port. The unit's own ROM reads a disc, checks its signature and starts it. Not there yet: the subcode, the unit's save memory, seek times |
+| CD unit | Butch's registers, the drive's commands, the table of contents with its sessions, data and sound through the FIFO and the serial port. The unit's own ROM reads a disc, checks its signature and starts it. Its save memory. Discs from an .m3u list, swapped with the lid open (what the lid does is a guess). Not there yet: the subcode, seek times |
 
 Three modes, as in the other Arqulation emulators. **Exact** steps the 68000 and both RISC
 processors a clock tick at a time. **Balanced** lets each run 64 ticks before the others catch up.

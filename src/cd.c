@@ -275,6 +275,18 @@ void cdWrite16(u32 a, u16 v, u16 mask, int who) {
 	}
 }
 
+// Nothing found says what the unit does when its lid is opened, or tells a program: this is a guess
+// kept small. Opened, the drive stops whatever it was doing; with no disc, its table of contents is
+// empty and it answers a request for one as it does with none (0400). Closed, it has the new disc's
+// table for whoever asks.
+void cdLid(bool open) {
+	if (open) {
+		C.playing = 0;
+		C.paused = 0;
+		jagSchedule(EV_CD, JAG_NEVER);
+	}
+}
+
 void cdPower(void) {
 	C.mode = 1;  // single speed, audio
 	C.sectorAt = 2352;

@@ -513,6 +513,9 @@ void cdPower(void);
 u16 cdRead16(u32 a, int who);
 void cdWrite16(u32 a, u16 v, u16 mask, int who);
 void cdEvent(void);
+// The lid opened (the drive stops) or closed, around a frontend changing jagCdToc and jagCdRead to
+// another disc or none (docs/OPEN-QUESTIONS.md, entry 39: a guess).
+void cdLid(bool open);
 // The disc: its sectors and table of contents come from the frontend's side (jagCdRead and jagCdToc,
 // set by whoever opens the disc), so the core doesn't depend on a disc library.
 struct JagCdTrack {
