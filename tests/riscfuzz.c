@@ -5,7 +5,9 @@
 // riscfuzz: the two RISC processors' recompilers against their interpreter. Each round fills a
 // processor's RAM and registers with made-up values, runs it a few turns with the recompiler (with
 // interrupts raised between turns), then runs the interpreter from the same start to the same times,
-// and compares the whole machine after each turn. The code is random, so it reaches the bus, the
+// and compares the whole machine after each turn. Half the rounds run the recompiler as Fast does
+// (blocks run to their ends) and half as Balanced does (each turn ends at the instruction the
+// interpreter ends it at), and the interpreter must reach the same machine either way. The code is random, so it reaches the bus, the
 // processor's own registers and its own code as well as ordinary instructions.
 //
 //   riscfuzz [rounds] [seed]
@@ -45,13 +47,15 @@ struct Chip {
 	void (*run)(u64 until);
 	void (*interrupt)(u32 n);
 	void (*flush)(void);
+	void (*interpret)(bool on);
 	u32 interrupts;
 };
 
 static struct Jaguar start, after[8];
+static u8 mode;  // the recompiler's this round: MODE_FAST or MODE_BALANCED
 static const struct Chip chips[2] = {
-	{ "gpu", &jag.gpu, jag.gpuRam, 0xf03000, 0x1000, gpuRun, gpuInterrupt, gpuFlush, 5 },
-	{ "dsp", &jag.dsp, jag.dspRam, 0xf1b000, 0x2000, dspRun, dspInterrupt, dspFlush, 6 },
+	{ "gpu", &jag.gpu, jag.gpuRam, 0xf03000, 0x1000, gpuRun, gpuInterrupt, gpuFlush, gpuInterpret, 5 },
+	{ "dsp", &jag.dsp, jag.dspRam, 0xf1b000, 0x2000, dspRun, dspInterrupt, dspFlush, dspInterpret, 6 },
 };
 
 static void setUp(const struct Chip* c) {
@@ -141,9 +145,11 @@ static void narrow(const struct Chip* c, const u32* raised, const u64* times) {
 		}
 		static struct Jaguar before;
 		before = jag;
+		c->interpret(true);
 		c->run(to);
+		c->interpret(false);
 		slow = jag;
-		jag.mode = MODE_FAST;
+		jag.mode = mode;
 		if (memcmp(&jag, &fast, sizeof(jag))) {
 			const struct Risc* a = c->state;
 			const struct Risc* b = c == &chips[0] ? &fast.gpu : &fast.dsp;
@@ -164,6 +170,7 @@ static void narrow(const struct Chip* c, const u32* raised, const u64* times) {
 				a->fw, a->mac, b->fz, b->fc, b->fn, b->flags, b->latch, b->fw, b->mac);
 			// The interpreter's way through it.
 			jag = before;
+			c->interpret(true);
 			printf("    at its start: flags %05x latch %02x fw %u mac %u bank %u\n", c->state->flags, c->state->latch, c->state->fw, c->state->mac, c->state->bank);
 			while (c->state->clock < to) {
 				u32 const at = c->state->pc;
@@ -171,6 +178,7 @@ static void narrow(const struct Chip* c, const u32* raised, const u64* times) {
 				printf("    %06x %2u:%u,%u clock %llu\n", at, word >> 10, word >> 5 & 31, word & 31, (unsigned long long) c->state->clock);
 				c->run(c->state->clock + 1);
 			}
+			c->interpret(false);
 			return;
 		}
 	}
@@ -189,10 +197,11 @@ int main(int argc, char** argv) {
 	for (unsigned round = 0; round < rounds && bad < 5; round++) {
 		const struct Chip* c = &chips[round & 1];
 		u64 const roundSeed = seed;
-		jagPower(false, MODE_FAST);
+		mode = round & 2 ? MODE_BALANCED : MODE_FAST;
+		jagPower(false, mode);
 		setUp(c);
 		start = jag;
-		u64 times[8];
+		u64 times[8], wanted[8];
 		u32 raised[8];
 		// The recompiler's turns.
 		c->flush();
@@ -201,7 +210,8 @@ int main(int argc, char** argv) {
 			if (raised[turn]) {
 				c->interrupt((u32) __builtin_ctz(raised[turn]));
 			}
-			c->run(c->state->clock + 1 + rnd() % 400);
+			wanted[turn] = c->state->clock + 1 + rnd() % 400;
+			c->run(wanted[turn]);
 			times[turn] = c->state->clock;
 			after[turn] = jag;
 		}
@@ -209,12 +219,14 @@ int main(int argc, char** argv) {
 		// The interpreter's, to the same times.
 		jag = start;
 		jag.mode = MODE_EXACT;
+		c->interpret(true);
 		for (int turn = 0; turn < 8; turn++) {
 			if (raised[turn]) {
 				c->interrupt((u32) __builtin_ctz(raised[turn]));
 			}
-			c->run(times[turn]);
-			jag.mode = MODE_FAST;
+			// (Balanced: to where the turn was to end, so a turn the recompiler ran on past shows.)
+			c->run(mode == MODE_FAST ? times[turn] : wanted[turn]);
+			jag.mode = mode;
 			if (memcmp(&jag, &after[turn], sizeof(jag))) {
 				const struct Risc* a = c->state;
 				const struct Risc* b = c == &chips[0] ? &after[turn].gpu : &after[turn].dsp;
@@ -235,12 +247,14 @@ int main(int argc, char** argv) {
 				if (memcmp(jag.gpuRam, after[turn].gpuRam, sizeof(jag.gpuRam)) || memcmp(jag.dspRam, after[turn].dspRam, sizeof(jag.dspRam))) {
 					printf("  local RAM differs\n");
 				}
+				c->interpret(false);
 				narrow(c, raised, times);
 				bad++;
 				break;
 			}
 			jag.mode = MODE_EXACT;
 		}
+		c->interpret(false);
 	}
 	printf("%u rounds, %llu ticks run, %u differences\n", rounds, (unsigned long long) instructions, bad);
 	return bad ? 1 : 0;

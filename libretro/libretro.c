@@ -46,7 +46,7 @@ static struct retro_core_option_v2_category optionCategories[] = {
 static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "arq_jag_mode", "Mode", NULL,
 		"Exact runs the 68000 and the two RISC processors a clock tick at a time. Balanced lets each run a "
-		"short way before the others catch up. Fast runs the RISC processors as recompiled code, a longer way "
+		"short way before the others catch up. Fast lets the RISC processors' recompiled code run on a longer way "
 		"at a time, and a game that depends on fine timing between them may behave differently.",
 		NULL, "system", { { "Fast", NULL }, { "Balanced", NULL }, { "Exact", NULL }, { NULL, NULL } }, "Fast" },
 	{ "arq_jag_region", "Region", NULL,

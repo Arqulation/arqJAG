@@ -188,8 +188,16 @@ work.
   that halves Fast's 80 to 158 frames a second, below full speed for the slowest cartridges. (A
   state load drops the RISC processors' compiled code; keeping it when the RAM it was made from is
   unchanged was tried and made no measurable difference.)
-- **Balanced on the recompiler.** Balanced runs the interpreter; the recompiler with a 64-tick
-  quantum would give most of Fast's speed at Balanced's timing.
+- **Exact and Balanced on the recompiler.** Done: they run the RISC processors' compiled code,
+  which ends a turn at the instruction the interpreter would (a check before each instruction, and
+  a jump not taken ends the block, as it ends the interpreter's step), so what they show and play
+  is the same as interpreted: all 93 cartridges in all three modes on x86-64 and ARM, and the discs.
+  On a Retroid Pocket Nova's Cortex-A510, one run at a time over 3,600 frames, Balanced became 1.5 to
+  2.2 times as fast on eight of nine cartridges and Exact 1.1 to 2.2 times (the ninth does little on
+  the RISC processors). The speed table in the README is from before. Tried and not kept: passing
+  over waits by whole rounds as Fast does (it changed the pictures of 3 cartridges in Balanced and 8
+  in Exact), and passing over a jump to itself exactly while interpreting turns under 16 ticks (both
+  exact, but 2 to 9% slower).
 
 ## Enhancements
 

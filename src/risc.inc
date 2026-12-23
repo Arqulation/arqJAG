@@ -987,7 +987,7 @@ void RISC_NAME(Run)(u64 until) {
 #if RISC_HAS_JIT
 		// Compiled code doesn't look for interrupts between its instructions, so it isn't run while one
 		// is only waiting for the instruction after a multiply to be over.
-		if (RISC_MODE == MODE_FAST && !CHIP.single && !CHIP.fw && !(CHIP.mac && CHIP.latch) && RISC_NAME(JitRun)(until)) {
+		if (!CHIP.single && !CHIP.fw && !(CHIP.mac && CHIP.latch) && RISC_NAME(JitRun)(until)) {
 			continue;
 		}
 #endif
@@ -1003,6 +1003,14 @@ void RISC_NAME(Run)(u64 until) {
 	if (RISC_MODE == MODE_FAST) {
 		RISC_NAME(SpanTurnEnd)();
 	}
+#endif
+}
+
+void RISC_NAME(Interpret)(bool on) {
+#if RISC_HAS_JIT
+	RISC_NAME(Interpreted) = on;
+#else
+	(void) on;
 #endif
 }
 

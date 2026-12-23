@@ -2,7 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-// Fast: the RISC processor's recompiler, included by risc.inc, with the emitter arqSAT's and arqGEN's
+// The RISC processor's recompiler, included by risc.inc, with the emitter arqSAT's and arqGEN's
 // SH-2 recompilers use (AArch64, or its operations as x86-64 code). A block is the instructions in
 // local RAM from a PC to the first jump and the instruction after it, done one after another as the
 // interpreter does them and costing the same ticks, without what the interpreter looks at between
@@ -11,7 +11,9 @@
 // native code; the others are the interpreter's own (Exec). A store that changes what the rest of the
 // block would do (the flags or control register, or code a block was made from) ends the block after
 // it, and the interpreter runs the instruction that follows a flags store. A block that is only a jump
-// to itself is a wait for an interrupt, and is passed over to the end of the turn.
+// to itself is a wait for an interrupt, and in Fast is passed over to the end of the turn. In Exact and
+// Balanced a turn ends at the instruction the interpreter would end it at (JitStop), so what they do is
+// the same with compiled code as without; Fast lets a block run on to its end, and passes over waits.
 
 #if defined(__x86_64__)
 // x0-x30 (-1: a slot): x0-x2 for calls of C, x9-x12 scratch, x19 the processor, x22 and x25 its two
@@ -23,7 +25,7 @@
 #include "a64emit.h"
 #endif
 
-enum { JIT_MAX = 48, JIT_CODE = 4 << 20, JIT_EXITS = 3 * JIT_MAX + 4 };
+enum { JIT_MAX = 48, JIT_CODE = 4 << 20, JIT_EXITS = 4 * JIT_MAX + 4 };
 
 struct RISC_NAME(JitBlock) {
 	const void* code;
@@ -37,6 +39,7 @@ static struct RISC_NAME(JitBlock) RISC_NAME(Blocks)[RISC_RAM_SIZE >> 1];
 static const void* RISC_NAME(Go)[RISC_RAM_SIZE >> 1];
 static a64ins *RISC_NAME(JitCode), *RISC_NAME(JitNext), *RISC_NAME(JitEnd);
 static bool RISC_NAME(JitOff);
+static bool RISC_NAME(Interpreted);  // asked for by a test (Interpret)
 static bool RISC_NAME(JitFull);  // out of room: everything compiled is dropped
 
 // Compiled code is entered as arqGBA's is, through one piece of code (JitEnter) that saves what C keeps
@@ -346,6 +349,19 @@ static void RISC_NAME(JitLeave)(JX* x, u32 pc, u32 extra, bool keep) {
 	} else {
 		e->full = true;
 	}
+}
+
+// Exact and Balanced: the interpreter does an instruction only while the turn has time left, so compiled
+// code stops where it would, before the instruction at pc if the clock (with the ticks so far) has
+// reached the turn's end.
+static void RISC_NAME(JitStop)(JX* x, u32 pc) {
+	struct A64* e = &x->e;
+	a64_ldr_x(e, 9, XS, OFF(clock));
+	a64_add_x_imm(e, 9, 9, x->ticks);
+	a64_cmp_x(e, 9, XU);
+	a64ins* const on = a64_bcond(e, A64_LO);
+	RISC_NAME(JitLeave)(x, pc, 0, false);
+	a64_patch(on, e->p);
 }
 
 // After a call that may have stored somewhere that matters: the block left if it did, with the PC the
@@ -860,6 +876,9 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 	u32 jumpAt = 0, jumpTo = 0;     // a relative jump's, for Spans
 	bool ended = false;
 	b->idle = false;
+	// Outside Fast compiled code ends a turn where the interpreter would (JitStop), and a jump to itself
+	// is gone round like any other block.
+	bool const exact = RISC_MODE != MODE_FAST;
 	for (unsigned count = 0; count < JIT_MAX && !ended; count++) {
 		// An instruction that doesn't all fit in the RAM is the interpreter's.
 		if (pc + 6 > last) {
@@ -872,6 +891,9 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 			RISC_NAME(Code)[RAM_INDEX(pc + 2 * w)] = 1;
 		}
 		reach = pc + 2 * words > reach ? pc + 2 * words : reach;
+		if (exact && count) {
+			RISC_NAME(JitStop)(&x, pc);
+		}
 		if (code != 52 && code != 53) {
 			RISC_NAME(JitIssue)(&x, op);
 			RISC_NAME(JitInstruction)(&x, op, pc, imm, words);
@@ -923,7 +945,7 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 		if (code == 52) {
 			RISC_NAME(JitLd)(&x, XP, op >> 5 & 31);
 		}
-		b->idle = pc == start && code == 53 && !cc && relative == start && slot >> 10 == 57;
+		b->idle = !exact && pc == start && code == 53 && !cc && relative == start && slot >> 10 == 57;
 		if (code == 53) {
 			jumpAt = pc;
 			jumpTo = relative;
@@ -933,6 +955,11 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 		// interpreter's, or another block's) when it isn't.
 		bool const pair = slotCode == 52 || slotCode == 53;
 		u32 const before = x.ticks;
+		bool const macBefore = x.mac;
+		// Outside Fast a jump not taken is a step of its own for the interpreter, the instruction after
+		// it the next step (with the turn's end and interrupts looked at in between): the block ends
+		// there, at the instruction after it.
+		a64ins* const notExact = exact ? a64_cbz_w(e, XT) : NULL;
 		x.slot = true;
 		RISC_NAME(JitIssue)(&x, slot);
 		if (pair) {
@@ -941,7 +968,7 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 			RISC_NAME(JitInstruction)(&x, slot, slotAt, slotImm, slotWords);
 		}
 		RISC_NAME(JitPend)(&x);
-		a64ins* const not = a64_cbz_w(e, XT);
+		a64ins* const not = exact ? NULL : a64_cbz_w(e, XT);
 		// Taken. Flags the instruction after it stored are in force from the target on.
 		if ((slotCode >= 45 && slotCode <= 50) || slotCode == 60 || slotCode == 61) {
 			RISC_NAME(JitCall)(&x, RISC_NAME(JitSlotCommit));
@@ -957,6 +984,17 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 		a64_add_x_imm(e, 9, 9, x.ticks + (code == 52 ? RISC_T_JUMP : RISC_T_JR));
 		a64_str_x(e, 9, XS, OFF(clock));
 		RISC_NAME(JitGoOn)(&x, relative, code == 52);
+		if (exact) {
+			a64_patch(notExact, e->p);
+			x.slot = false;
+			x.ticks = before;
+			x.pend = jumpPend;
+			x.mac = macBefore;
+			RISC_NAME(JitPend)(&x);
+			pc = slotAt;
+			ended = true;
+			continue;
+		}
 		a64_patch(not, e->p);
 		// Not taken: a store after it that wrote the PC or the flags ends the block as it left things.
 		x.slot = false;
@@ -1247,7 +1285,7 @@ static void RISC_NAME(WaitsForget)(void) {
 // Runs compiled code from the PC, if it is in the RAM, until the turn is over or something needs the
 // run loop. false: the interpreter does an instruction instead.
 static bool RISC_NAME(JitRun)(u64 until) {
-	if (RISC_NAME(JitOff) || !RISC_NAME(InRam)(CHIP.pc)) {
+	if (RISC_NAME(JitOff) || RISC_NAME(Interpreted) || !RISC_NAME(InRam)(CHIP.pc)) {
 		return false;
 	}
 	if (RISC_NAME(JitDirty)) {
