@@ -62,6 +62,7 @@ static void gpuCpuInt(void) {
 #define RISC_T_HAND 8
 #define RISC_T_CHARGE 7
 #define RISC_T_TRANSFER 0
+#define RISC_T_RISC_HAND 8
 #include "risc.inc"
 
 u16 gpuBusRead16(u32 a) {

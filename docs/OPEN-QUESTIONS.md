@@ -121,12 +121,18 @@ with Jerry's timer, which runs here as it is (56).
     first in each of the machine's turns so that the graphics processor finds the DSP's times. With
     the two reading RAM beside the 68000 loop, the console's graphics processor gets a third fewer
     turns than alone and the DSP 4% fewer. Each waiting only for the 68000, both got more turns here
-    than alone (the 68000 was held off more), the graphics processor twice the console's; now its
-    turns are 1.19 of the console's, the DSP's 1.11 and the 68000's time 0.96. The DSP's loads and
+    than alone (the 68000 was held off more), the graphics processor twice the console's. Holding
+    each other off brought them to 1.14 and 1.06 of the console's turns (the probe's figures as
+    measured now). The bus handed from one to the other, when the other has had it since this one's
+    last access, now costs 8 ticks, as from the 68000: no figure from a console gives it, and with
+    2 to 12 the turns swing either way (the graphics processor's from 0.88 to 1.26 of the console's),
+    so the probe doesn't settle it; at 8 they are 0.96 and 0.90, and the 68000's time 0.97. Neither
+    probe with one RISC processor moves. The DSP's loads and
     stores to Jerry's registers outside its own space wait out the object processor's time on the
     line as well (56). A cartridge's demo whose pace is known from a filmed console (4.0 fields a
-    picture) went from 3.7 to 3.55 with the DSP's reads cheaper, and to 3.58 with the two holding
-    each other off. Where the 68000 is in an interrupt routine (53) the graphics processor still
+    picture) went from 3.7 to 3.55 with the DSP's reads cheaper, to 3.58 with the two holding each
+    other off, and to 3.79 with the hand-over between them (3.57 in Fast, whose longer turns have
+    them change places less often; any cost from 6 to 12 gives 3.79 to 3.85). Where the 68000 is in an interrupt routine (53) the graphics processor still
     takes the bus from it here. A load or store to the RAM also waits out the rest of the object
     processor's time on the line if it falls in it (19), and opens its row if the last access to the
     RAM by any part left another one open (7), which every access after the object processor's time

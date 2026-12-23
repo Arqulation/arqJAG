@@ -60,24 +60,29 @@ work.
   charged as RAM.
 - **The pace of a program the RISC processors drive.** One figure from a console is known, second
   hand (another emulator's authors filmed it): a cartridge's self-running demo shows a new picture
-  every 4.0 fields. Here the same demo shows one every 3.58 fields in each mode (2.5 before the
+  every 4.0 fields. Here the same demo shows one every 3.79 fields in Balanced and Exact and 3.57 in
+  Fast (3.58 before the bus handed between the RISC processors cost 8 ticks, 2.5 before the
   RAM's rows and the object processor's share of the bus were counted, 3.0 before the RISC
   pipeline's waits, the RISC processors' taking of the bus, the 68000's writes and rows and the
   refresh were, 3.7 before the DSP's reads beside a 68000 in RAM were made as cheap as a console's
-  probe has them, 3.55 before the two held each other off), so the core runs that program about 1.12
-  times too fast. What is left is not known: with both RISC processors reading RAM a console's probe
-  still gives each about a tenth fewer turns than they get here (open question 11).
+  probe has them, 3.55 before the two held each other off), so the core runs that program about 1.06
+  times too fast (1.12 in Fast). What is left is not known: the hand-over's 8 ticks are the 68000's,
+  not measured, and no cost tried reaches 4.0 (open question 11).
 - **The object processor's time** is charged as four ticks a phrase of a bitmap, as two probe
   programs timed on a console have it for 8-bit pixels (open question 19); other depths, and three
   full-width bitmaps on a line, which stop a console's 68000, are not known. Its real time on a line
   decides what a program can change before the beam gets there.
 - **The blitter's listed faults** and its collision stop (open question 9).
 - **Interlace** as two fields woven, and VMODE changes in the middle of a line.
-- **A racing disc's intro movie in Fast.** It ends after about 9 of its 21 seconds when the
-  graphics processor runs as compiled code; interpreted, and in Balanced and Exact, it plays whole.
-  The 68000's movie player ends it, reading the same sectors from the CD unit either way, so it is
-  something the compiled code does differently, not lost data. It showed once the bus stopped
-  making the RISC processors wait out a blit that the 68000 was only waiting for.
+- **A racing disc's intro movie in Fast.** It ended after about 9 of its 21 seconds, and the
+  attract race after it was skipped, when the graphics processor ran as compiled code; interpreted,
+  and in Balanced and Exact, it played whole. The 68000's movie player ended it, reading the same
+  sectors from the CD unit either way, so it was something the compiled code did differently, not
+  lost data. It showed once the bus stopped making the RISC processors wait out a blit that the
+  68000 was only waiting for. Since the bus handed between the RISC processors costs 8 ticks (open
+  question 11) it plays whole in Fast too, reaching its title 60 fields after the interpreted run
+  and going back to it 240 later. What the compiled code did differently was never found, so the
+  timing may only have moved away from the edge.
 
 ## Speed
 

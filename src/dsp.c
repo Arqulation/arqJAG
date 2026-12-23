@@ -65,6 +65,7 @@ static void dspCpuInt(void) {
 #define RISC_T_HAND 8
 #define RISC_T_CHARGE 28
 #define RISC_T_TRANSFER 6
+#define RISC_T_RISC_HAND 8
 #include "risc.inc"
 
 u16 dspBusRead16(u32 a) {

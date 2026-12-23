@@ -301,7 +301,12 @@ static inline bool RISC_NAME(InRam)(u32 a) {
 static u64 RISC_NAME(Asked);
 static inline u32 RISC_NAME(TakeBus)(u32 size) {
 	u32 const transfers = RISC_DSP ? (size == 2 ? 2 : 1) * RISC_T_TRANSFER : 0;
-	u32 const other = jagRiscBus(RISC_DSP, CHIP.clock);
+	u32 other = jagRiscBus(RISC_DSP, CHIP.clock);
+	// The bus handed over from the other RISC processor, if it has had it since this one did.
+	u32 const on = jag.riscBusCount[!RISC_DSP];
+	if (on && jag.riscBusTo[!RISC_DSP][(on - 1) % JAG_RISC_LOG] > CHIP.busSince) {
+		other += RISC_T_RISC_HAND;
+	}
 	RISC_NAME(Asked) = CHIP.clock + other;
 	return other + jagCpuBus(RISC_DSP, CHIP.clock + other, &CHIP.busSince, RISC_DSP ? 0 : RISC_T_HAND,
 		RISC_DSP ? RISC_T_HAND : 0, transfers, RISC_T_CHARGE);
