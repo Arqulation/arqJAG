@@ -432,17 +432,25 @@ so much of this is held to by that check; the rest is marked.
     code run to the end of the file. Both are what the files themselves hold (their text and data
     sizes, their addresses, the bytes after the header); the six aftermarket programs in these
     forms show their title screens.
-42. **Hardware a cartridge looks for at F16014.** 34 ports in one aftermarket set unpack themselves
+42. **A GameDrive's page register at F16014.** 34 ports in one aftermarket set unpack themselves
     into RAM and then test the cartridge. First they write 4004 and 1500 to C00000, write a long to
     800000 and read C00000; if the long is there, they skip the next test. If not, they read the
     long at 802000, write 12345 to F16014 (in Jerry's space) and read 802000 again: if it reads as
     before, they go back to their start and unpack again, so they never get past it; if it has
-    changed, they write 543210 to F16014 and go on. So something on the cartridge, or on the flash
-    cartridge they were made for, changes what the cartridge reads after that write. The manual
-    gives F16000-F16FFF to one of Jerry's six general purpose decodes, GPIO2, and names it
-    "Cartridge": a strobe out to the cartridge connector when that space is touched. It says
-    nothing about what a cartridge does with it. Nothing else found says what that hardware is or
-    what it shows, so it is not made, and these 34 stay in their loop.
+    changed, they write 543210 to F16014 and go on. The manual gives F16000-F16FFF to one of
+    Jerry's six general purpose decodes, GPIO2, and names it "Cartridge": a strobe out to the
+    cartridge connector when that space is touched. The cartridge is RetroHQ's Jaguar GameDrive,
+    a flash cartridge holding 16 MB of memory. Its makers' programming notes (their homebrew API,
+    public on GitHub as RetroHQ/JagGD) say that each of the six 1 MB pages from 800000 to DFFFFF
+    shows one of the 16 1 MB banks of that memory, set for all six at once by a long with one
+    nibble a page, page 0 lowest; their own routines go through the drive's BIOS, not this
+    address, and the same notes put the drive's other registers in the same space (F16002,
+    F16004). So 12345 puts bank 5 at 800000 and 543210 puts every page back as it was. That is
+    what is made: a long at F16014 (its two words as they are written) moves the pages, and the
+    cartridge is read through a copy with them moved. Not known, and guessed: what the banks past
+    the end of the image hold (FF here: the image is not mirrored there as a cartridge's ROMs
+    would be), whether the register starts as 543210 (it is set so at power) and what it reads
+    as (it reads as nothing does, FFFF). The drive's memory card, files and writes are not made.
 43. **A program that looks for a Skunkboard.** One demo writes the Skunkboard's commands to
     C00000 and reads that address back, taking FF in its high byte as the answer it wants. On a
     one-megabyte cartridge, C00000 is the cartridge's first word again (entry 29). The whole image

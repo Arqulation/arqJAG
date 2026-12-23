@@ -30,11 +30,12 @@ work.
   cartridges in source form (memory, timing, interrupts, blitter, both RISC processors, object
   processor, bus). Only the one that was already assembled was run here; the rest need a 68000
   assembler. They encode that emulator's expectations, so each failure is a question, not a verdict.
-- **Cartridges with more than a ROM.** The EEPROM comes in its three sizes (open question 22);
-  the other hardware some aftermarket cartridges carry is in the next item.
-- **Aftermarket cartridges.** The README has the count. Most of those that show nothing are 34
-  ports that test for hardware on their cartridge, answering at F16014, and start over without
-  it (open question 42); what that hardware does has to be found before it can be made. One demo
+- **Cartridges with more than a ROM.** The EEPROM comes in its three sizes (open question 22),
+  and a GameDrive's page register moves the cartridge's 1 MB pages (42). The rest of the GameDrive
+  (its memory card, its files, writing to its memory) and the other hardware some aftermarket
+  cartridges carry are not made.
+- **Aftermarket cartridges.** The README has the count. The 34 ports that tested for a GameDrive's
+  page register and started over without it now start (open question 42). One demo
   looks for a Skunkboard and needs to know what a flash cartridge answers at C00000 (43). Of the
   images without their first 8 KB, one starts somewhere other than 802000, which nothing in the
   file says, and one is of a size no cartridge is (40). The 14 programs left over have not been

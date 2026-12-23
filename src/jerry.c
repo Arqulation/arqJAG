@@ -635,6 +635,16 @@ void jerryWrite16(u32 a, u16 v, u16 mask, int who) {
 		return;
 	}
 	switch (off) {
+	case 0x6014:
+	case 0x6016: {
+		// A GameDrive's page register, in the cartridge's general purpose decode (jagCartPages).
+		u32 const shift = off == 0x6014 ? 16 : 0;
+		u32 const now = jag.cartPages;
+		u32 const word = (now >> shift & ~(u32) mask & 0xffff) | (v & mask);
+		jag.cartPages = (now & ~(0xffffu << shift)) | word << shift;
+		jagCartPages();
+		break;
+	}
 	case 0x0000:
 	case 0x0002:
 	case 0x0004:

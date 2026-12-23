@@ -228,6 +228,10 @@ struct Jaguar {
 	// from its turn to ask for the bus to the end of its access (jagRiscBus).
 	u64 riscBusFrom[2][JAG_RISC_LOG], riscBusTo[2][JAG_RISC_LOG];
 	u32 riscBusCount[2];
+	// A Jaguar GameDrive's page register (F16014, a long): which of the cartridge's 1 MB banks each
+	// of the six 1 MB pages from 800000 shows, one nibble each, page 0 lowest; at power every page
+	// shows its own bank (543210).
+	u32 cartPages;
 	u32 gpuRam[0x1000 / 4];   // the RISC processors' RAM, as longs in the host's byte order
 	u32 dspRam[0x2000 / 4];
 	u8 ram[JAG_RAM_SIZE];     // as the 68000 sees it: big-endian
@@ -244,6 +248,8 @@ extern u32 jagRomSize;
 extern u32 jagRomMask;  // the address lines a cartridge decodes (jagRead16)
 extern const u8* jagBios;
 extern i32 jagWaveRom[1024];
+// Makes jagRom show the pages jag.cartPages asks for (after it changes, a power-on or a state load).
+void jagCartPages(void);
 // The picture: jagVideo holds JAG_VIDEO_WIDTH * JAG_VIDEO_HEIGHT pixels (0x00RRGGBB), of which the first
 // jagVideoWidth by jagVideoHeight are the last field's; jagVideoPixel is how many clock ticks wide a
 // pixel is.

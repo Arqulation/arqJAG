@@ -15,6 +15,9 @@ struct Jaguar jag;
 u8* jagRom;
 u32 jagRomSize;
 u32 jagRomMask = 0xffffff;  // which address lines the cartridge's ROMs decode
+// The cartridge as loaded while jagRom is a view of it with its pages moved (jagCartPages).
+static u8* romImage;
+static u32 romImageSize, romImageMask;
 const u8* jagBios;
 i32 jagWaveRom[1024];
 u32* jagVideo;
@@ -366,6 +369,10 @@ void jagInit(void) {
 }
 
 u32 jagProgramCrc(void) {
+	if (romImage && romImageSize > 0x2000) {
+		u32 const size = romImageSize - 0x2000;
+		return arqCrc32(romImage + 0x2000, size < 0x10000 ? size : 0x10000);
+	}
 	if (jagRomSize > 0x2000) {
 		u32 const size = jagRomSize - 0x2000;
 		return arqCrc32(jagRom + 0x2000, size < 0x10000 ? size : 0x10000);
@@ -405,7 +412,54 @@ void jagSetEeprom(int bits) {
 	e->words = (u16) (1u << bits);
 }
 
+// The GameDrive's makers give its page register in their programming notes: each of the six 1 MB
+// pages from 800000 shows one of the 16 1 MB banks of the memory on the cartridge. A cartridge
+// with pages moved is read through a 6 MB copy, which every reader of jagRom sees: the banks
+// past the end of the image read as FF (the drive's memory, unlike a cartridge's ROMs, has no
+// mirrors), and as soon as the pages are back as they were the image is read as it is again.
+void jagCartPages(void) {
+	u32 const pages = jag.cartPages & 0xffffff;
+	if (pages == 0x543210) {
+		if (romImage) {
+			free(jagRom);
+			jagRom = romImage;
+			jagRomSize = romImageSize;
+			jagRomMask = romImageMask;
+			romImage = NULL;
+		}
+		return;
+	}
+	if (!romImage) {
+		if (!jagRomSize) {
+			return;  // no cartridge: the CD unit's own slot
+		}
+		u8* const view = malloc(JAG_ROM_MAX + 8);
+		if (!view) {
+			return;
+		}
+		romImage = jagRom;
+		romImageSize = jagRomSize;
+		romImageMask = jagRomMask;
+		jagRom = view;
+		jagRomSize = JAG_ROM_MAX;
+		jagRomMask = 0xffffff;
+	}
+	for (u32 p = 0; p < 6; p++) {
+		u32 const from = (pages >> (4 * p) & 15) << 20;
+		u8* const to = jagRom + (p << 20);
+		u32 const have = from < romImageSize ? (romImageSize - from < 0x100000 ? romImageSize - from : 0x100000) : 0;
+		memcpy(to, romImage + from, have);
+		memset(to + have, 0xff, 0x100000 - have);
+	}
+	memset(jagRom + JAG_ROM_MAX, 0xff, 8);
+}
+
 static void unload(void) {
+	if (romImage) {
+		free(jagRom);
+		jagRom = romImage;
+		romImage = NULL;
+	}
 	free(jagRom);
 	free(program);
 	jagRom = NULL;
@@ -569,6 +623,8 @@ void jagPower(bool pal, int mode) {
 	jag.pal = pal;
 	jag.mode = (u8) mode;
 	jag.clockRate = pal ? JAG_CLOCK_PAL : JAG_CLOCK_NTSC;
+	jag.cartPages = 0x543210;
+	jagCartPages();
 	for (int i = 0; i < EV_COUNT; i++) {
 		jag.event[i] = JAG_NEVER;
 	}
@@ -675,6 +731,7 @@ bool jagStateLoad(const void* from, size_t size) {
 	jag.jerry.eeprom.words = (u16) (1u << jag.jerry.eeprom.addressBits);
 	jag.cd.eeprom.addressBits = 6;
 	jag.cd.eeprom.words = 64;
+	jagCartPages();
 	gpuFlush();
 	dspFlush();
 	tomLoaded();
