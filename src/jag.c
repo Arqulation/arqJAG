@@ -197,8 +197,13 @@ u16 jagRead16(u32 a, int who) {
 		if (UNLIKELY(inButch(a))) {
 			return cdRead16(a, who);
 		}
-		// The CD unit's ROM gives way to the unit's own cartridge slot, which is empty.
+		// The CD unit's ROM gives way to the unit's own cartridge slot, which reads as empty: the save
+		// cartridge is made without its ROM, and what it leaves in RAM is put there when the unit's ROM
+		// looks at the slot's header flags (savecart.c).
 		if (UNLIKELY(jag.cd.slot)) {
+			if (a == 0x800408 && who == WHO_M68K && jagSaveCart) {
+				saveCartInstall();
+			}
 			return 0xffff;
 		}
 		// A cartridge of one, two or four megabytes doesn't decode the address lines above its size, so
@@ -234,6 +239,8 @@ void jagWrite16m(u32 a, u16 v, u16 mask, int who) {
 		jerryWrite16(a, v, mask, who);
 	} else if (inButch(a)) {
 		cdWrite16(a, v, mask, who);
+	} else if (jag.cd.slot && jagSaveCart && a >= 0x800000 && a < 0xe00000) {
+		saveCartWrite16(a);
 	}
 }
 
@@ -609,11 +616,15 @@ static void bootVideo(void) {
 void jagPower(bool pal, int mode) {
 	struct Eeprom const eeprom = jag.jerry.eeprom;
 	// The CD unit's save memory keeps what it holds too (cdPower settles the rest).
+	// So does the save cartridge's flash.
 	u8 unitSave[128];
+	static u8 cartSave[sizeof(jag.saveCartFlash)];
 	memcpy(unitSave, jag.cd.eeprom.data, sizeof(unitSave));
+	memcpy(cartSave, jag.saveCartFlash, sizeof(cartSave));
 	u8 const cd = jag.cd.present;
 	memset(&jag, 0, sizeof(jag));
 	memcpy(jag.cd.eeprom.data, unitSave, sizeof(unitSave));
+	memcpy(jag.saveCartFlash, cartSave, sizeof(cartSave));
 	jag.jerry.eeprom = eeprom;
 	jag.jerry.eeprom.state = 0;
 	jag.jerry.eeprom.count = 0;
@@ -696,6 +707,7 @@ bool jagStateLoad(const void* from, size_t size) {
 	// indexes an array is kept inside it, whatever the file says.
 	jag.mode = mode;
 	jag.cd.present = cd;
+	cpuLoaded();
 	jag.gpu.bank &= 32;
 	jag.dsp.bank &= 32;
 	jag.tom.writing &= 1;
@@ -707,7 +719,6 @@ bool jagStateLoad(const void* from, size_t size) {
 		jag.blit.busyUntil = jag.now;
 	}
 	if (jag.cd.responseCount > 512) {
-	cpuLoaded();
 		jag.cd.responseCount = 0;
 	}
 	if (jag.cd.fifoCount > 32) {

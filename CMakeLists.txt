@@ -20,7 +20,7 @@ add_subdirectory(arqulators)
 # processor, and the CD unit. The two RISC processors are one include file built twice, with a
 # recompiler for 64-bit ARM and x86-64 made from Arqulators' emit/.
 add_library(arq_jag STATIC
-	src/blitter.c src/cd.c src/cpu.c src/cpufault.c src/dsp.c src/gpu.c src/jag.c src/jerry.c src/tom.c)
+	src/blitter.c src/cd.c src/cpu.c src/cpufault.c src/dsp.c src/gpu.c src/jag.c src/jerry.c src/savecart.c src/tom.c)
 target_include_directories(arq_jag PUBLIC src)
 target_link_libraries(arq_jag PUBLIC arqulators-common arqulators-emit arqulators-m68k m)
 target_compile_options(arq_jag PRIVATE -O3 -Wall -Wextra -fno-strict-aliasing)
@@ -38,6 +38,9 @@ add_executable(riscfuzz tests/riscfuzz.c)
 target_link_libraries(riscfuzz PRIVATE arq_jag)
 enable_testing()
 add_test(NAME riscfuzz COMMAND riscfuzz 2000)
+add_executable(savecart tests/savecart.c)
+target_link_libraries(savecart PRIVATE arq_jag)
+add_test(NAME savecart COMMAND savecart)
 
 # The libretro core, with Arqulators' libretro pieces and its disc reader for the CD unit.
 add_library(arq_jag_libretro SHARED libretro/libretro.c)

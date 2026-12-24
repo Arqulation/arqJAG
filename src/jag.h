@@ -164,6 +164,7 @@ struct Butch {
 	u8 command[4];            // a seek's minute and second, kept until its frame comes
 	u8 mode;                  // the drive's mode: 1 single speed or 2 double in its low bits, bit 3 CD-ROM data
 	u8 playing, paused, session, error;
+	u8 lidOpen;               // the frontend has the lid open (cdLid)
 	i32 lba;                  // the sector under the head
 	u8 sector[2352];          // the sector being sent
 	u32 sectorAt;             // bytes of it already sent
@@ -175,6 +176,19 @@ struct Butch {
 	// The unit's save memory, a 93C46 at BUTCH + 2C: what was last written there (bit 0 its chip
 	// select, low for selected; bit 1 its clock; bit 2 its data in) and the chip (cd.c).
 	u8 eeLines;
+	// The save cartridge in the unit's slot (savecart.c): whether its routines have been told the
+	// program's name, which they keep packed, the program's open files (each its first block, 0 for a
+	// handle not in use, and where in it the next byte is), and where a search of its directory is.
+	// dirty is set by any write to the flash, for the frontend's copy.
+	struct {
+		u8 ready, searchOwn, dirty;
+		u16 searchAt;
+		u16 app[5];
+		struct {
+			u8 start;
+			u32 offset;
+		} file[3];
+	} saveCart;
 	struct Eeprom eeprom;
 };
 
@@ -240,6 +254,9 @@ struct Jaguar {
 	// The serial port's characters from the other console not yet arrived, in order. Last, out of
 	// the way: inside Jerry it put the parts used most further apart and slowed the machine down.
 	struct JagLinkChar linkQueue[JAG_LINK_MAX];
+	// The CD unit's save cartridge's flash memory as the chip holds it, every byte inverted
+	// (savecart.c), past everything used often.
+	u8 saveCartFlash[0x20000];
 };
 
 extern struct Jaguar jag;
@@ -437,6 +454,11 @@ void blitHiForget(void);
 void cpuPower(void);
 void cpuStart(u32 stack, u32 pc);
 void cpuRun(u64 until);
+void cpuLoaded(void);
+// The 68000 that takes address errors (cpufault.c), run while jagAddressErrors is set.
+extern bool jagAddressErrors;
+void cpuRunFaults(u64 until);
+void cpuFaultsInit(void);
 
 // gpu.c, dsp.c: risc.inc built for each
 void gpuPower(void);
@@ -454,11 +476,6 @@ void dspPower(void);
 void dspRun(u64 until);
 void dspInterrupt(u32 n);
 u32 dspRegRead(u32 reg);
-void cpuLoaded(void);
-// The 68000 that takes address errors (cpufault.c), run while jagAddressErrors is set.
-extern bool jagAddressErrors;
-void cpuRunFaults(u64 until);
-void cpuFaultsInit(void);
 void dspRegWrite(u32 reg, u32 v, bool self);
 u32 dspRamRead(u32 a);
 void dspRamWrite(u32 a, u32 v);
@@ -523,9 +540,16 @@ void cdPower(void);
 u16 cdRead16(u32 a, int who);
 void cdWrite16(u32 a, u16 v, u16 mask, int who);
 void cdEvent(void);
-// The lid opened (the drive stops) or closed, around a frontend changing jagCdToc and jagCdRead to
-// another disc or none (docs/OPEN-QUESTIONS.md, entry 39: a guess).
+// The lid opened (the drive stops and has no disc) or closed, around a frontend changing jagCdToc and
+// jagCdRead to another disc or none (docs/OPEN-QUESTIONS.md, entry 39).
 void cdLid(bool open);
+
+// savecart.c: whether a save cartridge is in the CD unit's slot (set before jagPower), what it leaves
+// in RAM once the unit's ROM has looked at the slot, and a write to it, which carries out a call.
+extern bool jagSaveCart;
+void saveCartInstall(void);
+void saveCartWrite16(u32 a);
+
 // The disc: its sectors and table of contents come from the frontend's side (jagCdRead and jagCdToc,
 // set by whoever opens the disc), so the core doesn't depend on a disc library.
 struct JagCdTrack {

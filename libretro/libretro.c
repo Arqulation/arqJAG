@@ -27,6 +27,23 @@ static retro_log_printf_t log_cb;
 
 static bool loaded, pal;
 static uint8_t* bootRom;
+
+// A disc's save file: the CD unit's save memory (a 93C46), then the save cartridge's flash. The machine
+// holds both (jag.cd); this copy is the frontend's, put into the machine at the first frame and taken
+// from it whenever either is written (or a state is loaded).
+enum { UNIT_SAVE = 128 };
+static u8 discSave[UNIT_SAVE + sizeof(jag.saveCartFlash)];
+static bool discSaveIn;
+
+static void discSaveOut(bool always) {
+	if (!jag.cd.present || !(always || jag.cd.eeprom.dirty || jag.cd.saveCart.dirty)) {
+		return;
+	}
+	memcpy(discSave, jag.cd.eeprom.data, UNIT_SAVE);
+	memcpy(discSave + UNIT_SAVE, jag.saveCartFlash, sizeof(jag.saveCartFlash));
+	jag.cd.eeprom.dirty = 0;
+	jag.cd.saveCart.dirty = 0;
+}
 static struct Disc* disc;
 static uint32_t lastWidth, lastHeight;
 static bool lastHi;
@@ -39,7 +56,7 @@ static struct retro_core_option_v2_category optionCategories[] = {
 	{ "video", "Video", "The picture." },
 	{ "input", "Input", "The controllers." },
 	{ "link", "Link", "Two consoles linked by a cable." },
-	{ "media", "Media and Saves", "The cartridge's save chip." },
+	{ "media", "Media and Saves", "The cartridge's save chip and the CD unit's save cartridge." },
 	{ NULL, NULL, NULL },
 };
 
@@ -49,6 +66,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"short way before the others catch up. Fast lets the RISC processors' recompiled code run on a longer way "
 		"at a time, and a game that depends on fine timing between them may behave differently.",
 		NULL, "system", { { "Fast", NULL }, { "Balanced", NULL }, { "Exact", NULL }, { NULL, NULL } }, "Fast" },
+	{ "arq_jag_address_errors", "Address Errors", NULL,
+		"Whether the 68000 takes an address error for a word or long access, or an instruction, at an odd "
+		"address, as the processor does. Off leaves the address's lowest bit out, a few per cent faster; no game "
+		"tested here needs it on.",
+		NULL, "system", { { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "disabled" },
 	{ "arq_jag_region", "Region", NULL,
 		"The console's TV standard. Auto is NTSC, or PAL for a file whose name says Europe or PAL. Applies on "
 		"Restart.",
@@ -66,11 +88,6 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "arq_jag_resolution", "Resolution", NULL,
 		"How many times the console's resolution the picture is drawn at. At 2x textured walls, floors and "
 		"other surfaces a game draws from a picture it walks in fractions, and objects drawn smaller than they "
-	{ "arq_jag_address_errors", "Address Errors", NULL,
-		"Whether the 68000 takes an address error for a word or long access, or an instruction, at an odd "
-		"address, as the processor does. Off leaves the address's lowest bit out, a few per cent faster; no game "
-		"tested here needs it on.",
-		NULL, "system", { { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "disabled" },
 		"are, show detail the console's picture leaves out; everything else is as the console draws it, "
 		"enlarged. The game runs as it does at 1x.",
 		NULL, "video", { { "1x", NULL }, { "2x", NULL }, { NULL, NULL } }, "1x" },
@@ -108,6 +125,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"the first time it saves; choose the size here to keep that game's saves from one session to the next. "
 		"Applies when a game is loaded.",
 		NULL, "media", { { "auto", "Auto" }, { "128", "128 bytes" }, { "512", "512 bytes" }, { "2048", "2 KB" }, { NULL, NULL } }, "auto" },
+	{ "arq_jag_save_cartridge", "CD Save Cartridge", NULL,
+		"A save cartridge (Atari's Memory Track) in the CD unit's slot: discs that can save to one keep their "
+		"saves there. Its 128 KB are kept in the disc's save file, so each disc has a cartridge of its own. "
+		"Off leaves the slot empty, as on a unit without one. Applies on Restart.",
+		NULL, "media", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
 	{ NULL, NULL, NULL, NULL, NULL, NULL, { { NULL, NULL } }, NULL },
 };
 static struct retro_core_options_v2 options = { optionCategories, optionDefinitions };
@@ -420,6 +442,7 @@ static int mode(void) {
 
 void retro_reset(void) {
 	if (loaded) {
+		jagSaveCart = !optionIs(environ_cb, "arq_jag_save_cartridge", "disabled");
 		jagPower(pal, mode());
 	}
 }
@@ -878,6 +901,10 @@ bool retro_load_game(const struct retro_game_info* game) {
 	memset(jag.jerry.eeprom.data, 0xff, sizeof(jag.jerry.eeprom.data));
 	jag.jerry.eeprom.dirty = 0;
 	memset(jag.cd.eeprom.data, 0xff, sizeof(jag.cd.eeprom.data));
+	memset(jag.saveCartFlash, 0xff, sizeof(jag.saveCartFlash));
+	memset(discSave, 0xff, sizeof(discSave));
+	discSaveIn = false;
+	jagSaveCart = !optionIs(environ_cb, "arq_jag_save_cartridge", "disabled");
 	jagSetEeprom(!eeprom ? 0 : !strcmp(eeprom, "2048") ? 10 : !strcmp(eeprom, "512") ? 8 : !strcmp(eeprom, "128") ? 6 : 0);
 	const char* delay = optionValue(environ_cb, "arq_jag_link_delay");
 	linkDelay = delay && atoi(delay) >= 1 && atoi(delay) <= 12 ? (u32) atoi(delay) : 2;
@@ -988,12 +1015,19 @@ void retro_run(void) {
 	if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated) {
 		optionsForget();
 	}
+	jagAddressErrors = optionIs(environ_cb, "arq_jag_address_errors", "enabled");
 	int const now = mode();
 	if (now != jag.mode) {
 		// Code made for one mode's way of running isn't kept for another's.
 		jag.mode = (u8) now;
 		gpuFlush();
 		dspFlush();
+	}
+	if (jag.cd.present && !discSaveIn) {
+		// The disc's save file, which the frontend has loaded by the first frame.
+		memcpy(jag.cd.eeprom.data, discSave, UNIT_SAVE);
+		memcpy(jag.saveCartFlash, discSave + UNIT_SAVE, sizeof(jag.saveCartFlash));
+		discSaveIn = true;
 	}
 	input_poll_cb();
 	bool const keypad = !optionIs(environ_cb, "arq_jag_keypad", "disabled");
@@ -1015,7 +1049,6 @@ void retro_run(void) {
 		jagRotaryTurn[port] = jagPort[port] == JAG_PORT_ROTARY ? rotaryTurn(port) : 0;
 	}
 	bool const hi = optionIs(environ_cb, "arq_jag_resolution", "2x");
-	jagAddressErrors = optionIs(environ_cb, "arq_jag_address_errors", "enabled");
 	jagSetHiRes(hi);
 	hiSampling(hi);
 	jagRunFrame();
@@ -1035,6 +1068,7 @@ void retro_run(void) {
 	if (jagAudioCount) {
 		audio_batch_cb(jagAudio, jagAudioCount);
 	}
+	discSaveOut(false);
 }
 
 // ---- States, saves and cheats
@@ -1052,7 +1086,12 @@ bool retro_serialize(void* data, size_t size) {
 }
 
 bool retro_unserialize(const void* data, size_t size) {
-	return loaded && jagStateLoad(data, size);
+	if (!loaded || !jagStateLoad(data, size)) {
+		return false;
+	}
+	discSaveOut(true);
+	discSaveIn = true;  // the state's saves, not the file's
+	return true;
 }
 
 void retro_cheat_reset(void) {
@@ -1065,18 +1104,19 @@ void retro_cheat_set(unsigned index, bool enabled, const char* code) {
 }
 
 // The cartridge's EEPROM is the game's save, and with a disc the CD unit's own save memory (the
-// console's EEPROM lines reach no chip then: the unit's ROM never uses them); the console's RAM is there
-// for achievements.
+// console's EEPROM lines reach no chip then: the unit's ROM never uses them) followed by the save
+// cartridge's flash, kept in discSave (a save from before the cartridge, the unit's memory alone, loads
+// as it was); the console's RAM is there for achievements.
 void* retro_get_memory_data(unsigned id) {
 	if (id == RETRO_MEMORY_SAVE_RAM) {
-		return jag.cd.present ? (void*) jag.cd.eeprom.data : (void*) jag.jerry.eeprom.data;
+		return jag.cd.present ? (void*) discSave : (void*) jag.jerry.eeprom.data;
 	}
 	return id == RETRO_MEMORY_SYSTEM_RAM ? (void*) jag.ram : NULL;
 }
 
 size_t retro_get_memory_size(unsigned id) {
 	if (id == RETRO_MEMORY_SAVE_RAM) {
-		return jag.cd.present ? (size_t) jag.cd.eeprom.words * 2 : (size_t) jag.jerry.eeprom.words * 2;
+		return jag.cd.present ? sizeof(discSave) : (size_t) jag.jerry.eeprom.words * 2;
 	}
 	return id == RETRO_MEMORY_SYSTEM_RAM ? JAG_RAM_SIZE : 0;
 }

@@ -74,9 +74,9 @@ static void command(u16 word) {
 		}
 		answer(0x0100);
 		break;
-	case 0x02:  // stop
+	case 0x02:  // stop: with the lid open, or no disc, the drive isn't ready (0402), as Atari's CD BIOS has it
 		C.playing = 0;
-		answer(0x0200);
+		answer(C.lidOpen || !jagCdToc.tracks ? 0x0402 : 0x0200);
 		break;
 	case 0x03: {  // the short table of contents: first and last track, and where the disc ends
 		u8 const session = n;
@@ -135,6 +135,7 @@ static void command(u16 word) {
 		C.session = n;
 		answer(jagCdToc.tracks ? 0x0100 : 0x0400);
 		break;
+	case 0x50: answer(C.lidOpen ? 0x0300 : 0x0301); break;  // the lid: bit 0 set while it is shut
 	case 0x51: answer(0x5100); break;  // the volume
 	case 0x54: answer((u16) (0x5400 | jagCdToc.sessions)); break;
 	case 0x70: answer((u16) (0x7000 | n)); break;  // the converter's mode
@@ -275,11 +276,15 @@ void cdWrite16(u32 a, u16 v, u16 mask, int who) {
 	}
 }
 
-// Nothing found says what the unit does when its lid is opened, or tells a program: this is a guess
-// kept small. Opened, the drive stops whatever it was doing; with no disc, its table of contents is
-// empty and it answers a request for one as it does with none (0400). Closed, it has the new disc's
-// table for whoever asks.
+// The lid. Atari's CD BIOS, changing discs (CD_switch), asks the drive with command 50 until the
+// answer's bit 0 clears (the lid open), then sends stop until the answer is 0200 and not 0402, waiting
+// half a second between, and reads the new disc's table of contents; the unit's schematic has the lid
+// switch on Butch's DOOR pin, and Atari's test notes say the drive is held in reset while the lid is
+// open. So opened, the drive stops whatever it was doing and has no disc: stop answers 0402, a request
+// for the table of contents the answer it gets with none (0400). Closed, it has the new disc's table
+// for whoever asks.
 void cdLid(bool open) {
+	C.lidOpen = open;
 	if (open) {
 		C.playing = 0;
 		C.paused = 0;
