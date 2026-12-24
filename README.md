@@ -123,7 +123,10 @@ Jaguar CD discs (`.cue`, `.chd`). The system folder may hold:
 The cartridge's EEPROM is the save file: 128 bytes, or 512 bytes or 2 KB for the few aftermarket
 cartridges that have a larger part. The Save Chip option, left on Auto, knows those; for any other
 game that turns out to have a larger one, choose its size there to keep the save whole from one
-session to the next. The controller:
+session to the next. A disc's save file holds the CD unit's own save memory and, after it, a save
+cartridge in the unit's slot (Atari's Memory Track, 128 KB, the CD Save Cartridge option), where
+discs that support it keep their saves; so each disc has a cartridge of its own. A disc's save from
+an earlier version, the unit's memory alone, loads as it was. The controller:
 
 | RetroPad | Jaguar |
 |---|---|

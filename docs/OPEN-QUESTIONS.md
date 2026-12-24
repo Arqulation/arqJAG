@@ -20,17 +20,21 @@ with Jerry's timer, which runs here as it is (56).
 ## Where a source was not followed
 
 1. **Graphics processor object and YPOS.** The manual has the object act only on the line its YPOS
-   names (7FF for every line). A public demo written for the console leaves YPOS at 0 or 1, reaches
-   the object through a branch object on one line, and shows nothing unless the interrupt comes on
-   that line. The code raises the interrupt on whichever line the object processor comes to the
-   object. `GPU_OBJECT_BY_LINE` in `src/tom.c` builds the manual's rule instead.
+   names (7FF for every line). Atari's own corrections say twice that the field doesn't exist (the
+   Appendix's programming tips, item 7, and its answers on documentation bugs: bits 0 to 2 are the
+   type and the rest data for the interrupt routine; put branch objects before it to choose the
+   line). A public demo written for the console leaves YPOS at 0 or 1, reaches the object through a
+   branch object on one line, and shows nothing unless the interrupt comes on that line. The code
+   raises the interrupt on whichever line the object processor comes to the object.
 2. **Stop object.** The manual has a stop object stop the object processor and interrupt the host.
    A retail cartridge ends its list with a stop object whose bit 3 is clear and treats an object
    processor interrupt as a fault; others end theirs with bit 3 set and wait for the interrupt. The
    code interrupts only for a stop object with bit 3 set (`opRun`, `src/tom.c`).
 3. **Blitter inner count of zero.** The manual: a count of 0 is 65,536. The netlist notes: the
    outer count of 0 is 65,536 lines, but an inner count of 0 is one step of the loop. The code
-   follows the netlist notes (`blit`, `src/blitter.c`).
+   follows the netlist notes (`blit`, `src/blitter.c`). The netlist itself (the MiSTer core's
+   translation of it: INNER.NET ends the inner loop when the count is 0 or underflows, tested after
+   each write; OUTER.NET counts the outer loop down as each line starts) does the same.
 4. **The order of the blitter's 64-bit data registers.** Nothing read here says outright which
    long of the pattern, source and destination data is at the lower address. The code has the low
    long at the lower address, with the high long the first into memory: Tom's other 64-bit
@@ -39,7 +43,10 @@ with Jerry's timer, which runs here as it is (56).
    passes this way and fails the other (`blitWrite32`).
 5. **Stopping a RISC processor from outside.** The manual: only the processor itself can clear
    its GO bit, though any processor can set it. The code lets a write from the 68000 clear it
-   (`RISC_CTRL` in `src/risc.inc`). Nothing run here has been seen to depend on either.
+   (`RISC_CTRL` in `src/risc.inc`). In the netlist any write to the control register loads GO
+   from bit 0, whoever makes it, and Atari's hardware bug list says the processors "may not be
+   reliably stopped once they are running by anybody but themselves": the rule is a warning about a
+   bug, not something the chip refuses. Nothing run here has been seen to depend on either.
 6. **The serial port's edges.** The manual's text has the right word received go to its register
    after the falling edge of the word strobe and the left after the rising edge; its timing diagram
    has the left word sent while the strobe is high, which ends at the falling edge. The CD unit's
@@ -52,7 +59,9 @@ with Jerry's timer, which runs here as it is (56).
 
 7. **How long a blit takes.** Two clock ticks for the write of each step of the inner loop and two
    for each read (source, destination, the two Z reads, the Z write), one more in a step that reads,
-   to turn the bus round from reading to writing (the manual), four between lines; a step is a
+   to turn the bus round from reading to writing (the manual), and between lines a tick for each of
+   the outer loop's states the blit asks for (the netlist's OUTER.NET: A1's fractional step, which
+   goes on to A1's step, A1's step, A2's step; none, and the next line starts at once); a step is a
    pixel, or a phrase in phrase mode. Two ticks is the netlist notes' length of a memory cycle on an
    open page of the RAM. Opening another page (a row of 2K) costs 3, 5 or 7 ticks more (the manual),
    chosen by the DRAM speed in MEMCON1's bits 5 and 6 as the netlist notes have it; a blit counts a
@@ -63,18 +72,19 @@ with Jerry's timer, which runs here as it is (56).
    between two of its cycles (the netlist notes): each RAM access it makes while a blit is under way
    makes the blit a cycle and a row opening longer. A blit with BUSHI set is not slowed by them, and
    does not hold them off either, which the manual's order would have it do. The RAM's refresh is
-   above it (55). The loop's own states are not counted. Timed on a console (56), fills and copies
-   of 320x100 and 64x64 pixels, 8 and 16 bits, take within 4% of the console's time once each side's
-   time for a blit with nothing to do (a fill of one pixel) is taken off; blits of lines a phrase
-   wide (8x100) take about twice the console's time beyond that, so the four ticks between lines are
-   likely too many. The blit's work is done whole when it is started, and nothing sees it half done;
+   above it (55). The inner loop's own states are not counted. Timed on a console (56), once each
+   side's time for a blit with nothing to do (a fill of one pixel) is taken off: fills and copies
+   of 320x100 pixels, 8 and 16 bits, within 6% of the console's time, copies of 64x64 within 1%,
+   blits of lines a phrase wide (8x100) within 4%, and fills of 64x64 13% short. With a fixed four
+   ticks between lines, as before, the lines a phrase wide took about twice the console's time and
+   the 64x64 fills 2% more; what is still short is likely the inner loop's start. The blit's work is done whole when it is started, and nothing sees it half done;
    for its time the blitter reads as busy, the 68000 (below it on the bus) is stopped unless an
    interrupt has raised it above the blitter (53), and the graphics processor (above it, by the
    manual's order of bus priority) goes on running, with the blitter's interrupt at the end. A
    disc's program starts a blit from its interrupt routine and has to be back in time for the CD
    unit's next interrupt; with the graphics processor held for the blit it lost data. The public
-   wireframe demo's own time bar, which clears its screen with one long blit, stays off the picture
-   at this rate and came onto it at three ticks.
+   wireframe demo's own time bar, which clears its screen with one long blit, stayed off the picture
+   with four ticks between lines and came onto it at three; at the netlist's rate it may show.
 8. **The blitter's pointers.** When an address is made X is 16 unsigned bits and Y 12 unsigned
    bits, the higher ones ignored, as the manual has them (a clear done as one line of 64,000
    pixels needs X past 32,767). With clipping on, a pixel is outside for X or Y below zero as
@@ -144,7 +154,7 @@ with Jerry's timer, which runs here as it is (56).
     picture) went from 3.7 to 3.55 with the DSP's reads cheaper, to 3.58 with the two holding each
     other off, and to 3.79 with the hand-over between them (3.57 in Fast, whose longer turns have
     them change places less often; any cost from 6 to 12 gives 3.79 to 3.85). Where the 68000 is in an interrupt routine (53) the graphics processor still
-    takes the bus from it here. A load or store to the RAM also waits out the rest of the object
+    takes the bus from it here, which the netlist says it doesn't (53). A load or store to the RAM also waits out the rest of the object
     processor's time on the line if it falls in it (19), and opens its row if the last access to the
     RAM by any part left another one open (7), which every access after the object processor's time
     does. The two RISC processors' accesses are counted in the order they are run, the DSP's turn
@@ -170,19 +180,23 @@ with Jerry's timer, which runs here as it is (56).
     instruction after it are not interrupted, as the manual says.
 16. **Interrupts waiting.** Tom's and Jerry's interrupt latches are set only while the source is
     enabled (a retail cartridge's handler goes round for ever otherwise). A RISC processor's own
-    latches are set the same way, only while that interrupt is enabled, and only while it is
-    running: nothing read here says what a stopped one does with an interrupt, or a running one with
-    a disabled one, and the programs settle it. A cartridge's sound program enables a timer's
-    interrupt while its main code is still in bank 0, the handler's, and only then moves to bank 1 and
-    sets up the handler's registers; with the timer's request from long before kept, the handler ran
-    at once with them unset, jumped to nothing and the game was silent from then on. Cartridges force interrupt 0 on a stopped processor
-    and then start it with that interrupt enabled, and must not get it; and a sound program several
-    cartridges share enables the serial interrupt in its first instructions, before its handler's
-    registers are set up, after the serial port has been interrupting all through its loading, and
-    with one of those kept it never comes back from its first interrupt. Keeping them was tried
-    for the CD unit (a disc's loader stops the graphics processor while the drive goes on
-    interrupting) and no disc needed it. A write of 1 to a RISC processor's interrupt mask does
-    nothing, as the manual says (programs write it).
+    latches are set the same way, only while that interrupt is enabled, running or not: the
+    netlist's latch takes the request ANDed with its enable and nothing else (INTER-UA.NET), and
+    its sources are pulses, so a request made while the interrupt is disabled is never kept.
+    Atari's notes add that a processor has to be running for its interrupts to be served, which is
+    a different thing. The programs agree. A cartridge's sound program enables a timer's interrupt
+    while its main code is still in bank 0, the handler's, and only then moves to bank 1 and sets up
+    the handler's registers; with the timer's request from long before kept, the handler ran at once
+    with them unset, jumped to nothing and the game was silent from then on. Cartridges force
+    interrupt 0 on a stopped processor and then start it with that interrupt enabled, and must not
+    get it. A sound program several cartridges share enables the serial interrupt in its first
+    instructions, before its handler's registers are set up, after the serial port has been
+    interrupting all through its loading, and with one of those kept it never comes back from its
+    first interrupt. Until December 2026 a stopped processor kept nothing at all here; keeping what
+    comes while it is stopped with the interrupt enabled changed one cartridge's Exact and Fast runs
+    (things a few pixels apart in play) and one disc's menu fades, and nothing else of the 93
+    cartridges and 28 discs, so none of the cases above is one. A write of 1 to a RISC processor's
+    interrupt mask does nothing, as the manual says (programs write it).
 17. **Scaled objects.** The vertical remainder is read as eight bits at 16 to 23, three of them
     whole. Each line of the display takes one from it, and while it is below zero VSCALE is added
     and a line of the object is used up. The horizontal scale starts each line with a remainder of
@@ -233,7 +247,9 @@ with Jerry's timer, which runs here as it is (56).
     faster than that. This keeps a wrongly set timer from taking all of the time; the real limit is
     not known here.
 21. **The DACs.** F1A148 is taken as the right channel and F1A14C as the left (Atari's own equates
-    for the DACs, as remembered; the manual's register list names them the other way), written
+    for the DACs: `jaguar.inc` has R_DAC at F1A148, "Swapped on Purpose!", and L_DAC at F1A14C,
+    beside LTXD at F1A148 and RTXD at F1A14C; the manual's register list names them the other way,
+    so the console's wiring puts the serial port's left word on the right speaker), written
     values are heard at once (not at the next word clock), and sound is silent until the mute bit
     (JOYSTICK bit 8) is set. For data received the code has F1A148 as the left word (entry 6), so
     one of the two is likely wrong about which ear a CD's sound comes out of. A DAC takes the low 16
@@ -255,7 +271,10 @@ with Jerry's timer, which runs here as it is (56).
     256 words, not a 93C56's 128, are taken for 8 bits. Any other program starts with a 93C46 and is
     given a larger one if its first unlock comes with 2 or 4 more clocks than a 93C46 takes; what it
     read before then came from the smaller part. `src/jerry.c` (`eeClock`, `eeSelect`), `src/jag.c`
-    (`jagSetEeprom`).
+    (`jagSetEeprom`). Atari's own EEPROM driver (`eeprom.s` in the SDK) works the chip the same way:
+    each bit of a command written to F14800, a read of F14800 then the joystick register's bit 0
+    for each bit out, any access to F15000 to select; and after a write it waits 11 ms rather than
+    reading the chip's ready state, which "can't be relied upon in our case".
 23. **The second controller's** row select is taken as bits 7 to 4 in the reverse order of the
     first's, as Atari's hardware notes have it ("a mirror image of the codes for port 1").
 24. **Starting without the boot ROM.** The machine is left as the boot ROM, run here, leaves it
@@ -277,7 +296,12 @@ with Jerry's timer, which runs here as it is (56).
     frequency modulation through them: the different numbers turned its tones to hiss.
 27. **The 68000.** Every interrupt is level 2 through vector 64 (the manual). The acknowledge is
     taken as an ordinary bus cycle of four clocks, Tom answering with the vector. TAS writes its
-    result back: cartridges keep their busy flags with it.
+    result back: cartridges keep their busy flags with it. A word or long access, or an instruction,
+    at an odd address takes an address error only with the Address Errors option; otherwise bit 0
+    of the address is left out. No cartridge or disc here is known to need it. The option runs a
+    second copy of the 68000 (`src/cpufault.c`), built with the shared core's address errors and one
+    function an instruction, which those need to compile in reasonable memory; on an RK3566 it is
+    3 to 12% slower than the usual copy, which runs with the option off.
 28. **How long the 68000's bus cycles are.** The manual has one timing diagram, a ROM read by the
     68000: Tom takes a tick to see the address strobe, a tick to decode, gives the memory its cycles
     and then sends the acknowledge. With the 68000's own rules (the strobe a clock into its cycle,
@@ -374,9 +398,11 @@ so much of this is held to by that check; the rest is marked.
 35. **The drive's commands and answers** are those the ROM and discs sent: 01 play a track, 02
     stop, 03 a session's first and last track and lead-out, 04 pause, 05 go on, 10 to 12 go to a
     minute, second and frame, 14 a session's tracks, 15 the mode, 18 spin up, 51 the volume, 54 the
-    number of sessions, 70 the converter's mode. A session that isn't there answers 0400. The mode's
-    low two bits are 1 for single speed and 2 for double, and bit 3 is CD-ROM data (the ROM's own
-    mode routine makes it so). Guesses: every answer comes at once, with no seek time; the disc is
+    number of sessions, 70 the converter's mode, and 50 the lid, from Atari's CD BIOS (its disc
+    change routine): the answer is 03xx with bit 0 set while the lid is shut, and stop answers 0402
+    while the drive isn't ready (the lid open, or no disc). A session that isn't there answers 0400.
+    The mode's low two bits are 1 for single speed and 2 for double, and bit 3 is CD-ROM data (the
+    ROM's own mode routine makes it so). Guesses: every answer comes at once, with no seek time; the disc is
     under the head as soon as it is asked for; the answers to 04, 05, 18, 51 and 70 are from memory.
 36. **A disc's data as words.** The disc holds data with each pair of bytes swapped, so a long of
     data is two 16-bit samples; the first is a right-channel word and the second the left-channel
@@ -405,13 +431,16 @@ so much of this is held to by that check; the rest is marked.
     chdman 0.285, which writes none, takes the header route. A CHD with such an entry added by
     hand before its third track gives the same pictures as its cue sheet.
 39. **Not done, or guessed.** The subcode (its interrupts and data registers), data errors, a
-    cartridge in the unit's slot and seek and spin-up times are not made. No document here
-    describes the subcode's registers or what the drive answers when its lid opens. A disc can be
-    changed while the unit runs (the libretro core takes an .m3u list of discs, swapped with the
-    lid open), on a guess kept small: with the lid open the drive stops what it was doing and has
-    no disc, so a request for the table of contents gets the answer it gets with none (0400), and
-    with the lid shut it has the new disc's table for whoever asks again. Nothing tells a program
-    that the lid moved. The unit's ROM
+    seek and spin-up times are not made. The unit's schematic brings data errors (CD_ERR) and
+    the subcode (SUBCD) into Butch, and Atari's factory test reads both through it, but no document
+    here gives their registers. A disc can be changed while the unit runs (the libretro core takes
+    an .m3u list of discs, swapped with the lid open). Atari's CD BIOS shows how a disc sees that
+    (entry 35): the drive answers command 50 with the lid's state and stop with 0402 while it isn't
+    ready; the unit's schematic puts the lid switch on Butch's DOOR pin, and Atari's test notes
+    hold the drive in reset while the lid is open. So with the lid open the drive stops what it
+    was doing and has no disc, a request for the table of contents gets the answer it gets with
+    none (0400), and with the lid shut it has the new disc's table for whoever asks again. The
+    low byte of the lid's answer is not known (0 here). The unit's ROM
     never reads the subcode's data, and none of the 28 discs, run for 9,000 fields each with buttons
     pressed now and then, read or wrote any of the subcode's registers or anything past BUTCH + 2C,
     or sent the drive a command not listed in entry 35; no disc in the set comes on more than one
@@ -468,19 +497,44 @@ so much of this is held to by that check; the rest is marked.
     the end of the image hold (FF here: the image is not mirrored there as a cartridge's ROMs
     would be), whether the register starts as 543210 (it is set so at power) and what it reads
     as (it reads as nothing does, FFFF). The drive's memory card, files and writes are not made.
+    RetroHQ's notes give how a program reaches them: a status register at F16002 and a data port
+    at F16004 (a byte sent, the reply read at F16005), packets of a command word, a size and
+    parameters, command 12 for the firmware's version and command 80 for the drive to send its BIOS,
+    68000 code the program puts in its own RAM. The BIOS is a table of 26 calls (opening, reading,
+    writing and seeking files and directories on the card, setting the pages, making the cartridge
+    space writable) whose numbers and registers the notes give, but not what each does inside or what
+    the drive answers. Making them would mean a BIOS of this core's own with that table behind
+    command 80; no program here uses the card, so it isn't made.
 43. **A program that looks for a Skunkboard.** One demo writes the Skunkboard's commands to
     C00000 and reads that address back, taking FF in its high byte as the answer it wants. On a
     one-megabyte cartridge, C00000 is the cartridge's first word again (entry 29). The whole image
     has the boot ROM's check data there and the demo shows nothing; the image without its first
     2000 bytes has FFFF there and the demo runs. What a flash cartridge without a Skunkboard
     answers at C00000 is not known.
-44. **The CD unit's save cartridge.** Three discs in the set have text about it (that it is
-    missing, that it is full, a manager for it). Neither the CD unit's ROM, nor the developer CD
-    ROM, nor the code on those discs holds the commands that would write a flash memory, so the
-    routines that read and write it are taken to be in the cartridge's own ROM, with a flash memory
-    beside it. That ROM is not in the sets here, and neither the manual nor Atari's hardware notes
-    describe the cartridge, so it is not made: a disc that looks for it finds the slot empty, as on
-    a unit without one (entry 39).
+44. **The CD unit's save cartridge** (Atari's Memory Track), made from Atari's documents
+    (`src/savecart.c`, the CD Save Cartridge option, on). The SDK's "NV-RAM Cartridge Access Library"
+    gives what a disc sees: the cookie '_NVM' at 2400 and a dispatcher at 2404, called with JSR, an
+    opcode word and its parameters on the stack, the answer in d0; eleven calls (initialize, create,
+    open, close, delete, read, write, search first and next, seek, inquire) and seven errors. The
+    library's header (nvm.h, published with the cartridge's source) gives the flash's layout: 128
+    KB in 512-byte blocks, block 0 the allocation table (a byte a block; bytes 0 to 3 a checksum, a
+    version and the count of blocks used), blocks 1 to 7 the directory (199 entries of 18 bytes:
+    first block, blocks, the program's name and the file's, packed three characters a word from 40),
+    the rest data. The flash holds every byte inverted (the cartridge's BIOS source reads it so), so
+    the save file holds it that way and an erased one is empty. The cartridge's own ROM isn't used.
+    The unit's ROM puts 12345678 at 2400, reads the slot's header and has a sound processor program
+    of its own check the header's signed block before it calls the cartridge (the same check the
+    console's boot ROM makes); a header that passes is Atari's, so the slot reads as empty and what
+    the cartridge leaves in RAM (the cookie, and a dispatcher of this core's own whose write to the
+    cartridge space carries out the call) is put there when the ROM reads the header's flags. The
+    calls follow the document where the library's C source differs: its seek never moves the
+    position, and a stray semicolon makes a search of the program's own files find every file.
+    Atari's notes say a file's size is rounded to 256 bytes; the source rounds to blocks of 512,
+    which is what is made, and it keeps one block back (a file that would fill the cartridge is
+    refused). Every call answers at once; on the cartridge a write erases and rewrites 16 KB of
+    flash. The cartridge's manager (Option held as it starts) is not made. Of the 28 discs, the ones
+    that told the player it was missing find it now, and two make and write files on their first
+    run; `tests/savecart.c` checks the calls against the document.
 
 ## The controller ports
 
@@ -547,11 +601,21 @@ does (`src/jerry.c`, from `charTime` to `uartStatus`):
     and reported a network error; without any limit, another, whose consoles send a greeting over and
     over until the other answers, got a backlog of stale greetings and did the same. Bit 6 of
     ASICTRL clears the errors whenever it is written as 1. A break (TXBRK set) arrives as a zero
-    without its stop bit, so with a framing error.
+    without its stop bit, so with a framing error. The netlist (the MiSTer core's translation of
+    UART2.NET) does otherwise, and is not followed yet: when a character's stop bit is in it goes to
+    the receive register whatever is there, setting OE if the last was unread, so the older one is
+    lost; and with any error set the receiver starts no new character until the errors are cleared.
+    That leaves one character's time to read each, not two; it wants a linked test with the game
+    above before it is taken. Atari's SDK adds two warnings, neither made: clearing the errors locks
+    the UART if its input is active then (`jaguar.inc`, U_MCLRERR), and a start bit seen at a
+    certain phase of the divide-by-16 clock is shifted in twice, the byte arriving shifted left (the
+    hardware bug list; programs send a dummy byte with its top bit set before each packet).
 51. **Interrupts.** The manual lists the receiver's (a character, a parity, framing or overrun
     error) and the transmitter's (the buffer empty) without saying whether they are levels or
     edges. They are taken as one level, TINTEN and TBE or RINTEN and a character or error waiting,
-    whose rising edge Jerry latches as it does its other sources.
+    whose rising edge Jerry latches as it does its other sources. In the netlist each is an edge of
+    its own (a character, each error, TBE), ORed: a new error while a character waits interrupts
+    again, as does setting RINTEN while one waits.
 52. **The cable.** While two consoles are linked, each runs in slices of a quarter of a 60th of a
     second (`JAG_LINK_SLICE`), and between slices the characters each sent in its last slice go to
     the other. A character arrives a number of slices after the point where it finished going out,
@@ -577,7 +641,15 @@ does (`src/jerry.c`, from `charTime` to `uartStatus`):
     went on past; an interrupt during that wait ends it. Which event the manual's "an interrupt is
     applied" is (a source latching, the line, or the 68000 taking it), whether the blitter is
     slowed by the 68000's own cycles while below it, and what the graphics processor loses are not
-    known; the graphics processor isn't held off by the 68000 here at all. Before this, one
+    known; the graphics processor isn't held off by the 68000 here at all. The netlist answers two
+    of these. Its arbiter (ARB.NET) has the manual's order, and the request for "CPU under
+    interrupt" is the handler flag itself, not the 68000 asking for a cycle: the flag is set while
+    Tom's interrupt output is active (a source latched and enabled) and cleared by a write to INT2
+    only if none is still latched (MISC.NET). So for the whole of the routine the graphics
+    processor at its normal priority and a blit at normal priority get no bus cycles at all, while
+    the DSP, above it, is not held. Holding the graphics processor needs it to stop mid-program at
+    its next access outside its RAM until the 68000 writes INT2, which nothing here does yet; it is
+    not made. Before this, one
     two-player game lost characters over the link: its receiving 68000 read the first of four in
     its interrupt routine, was then held 1.5 ms by a blit the graphics processor started, and the
     second came in before the routine cleared Jerry's latch, so it went unanswered and the fourth
@@ -642,9 +714,9 @@ does (`src/jerry.c`, from `charTime` to `uartStatus`):
 
 ## The video's colour modes
 
-57. **Variable mode with the mode RGB16 (a source not followed).** The manual: with VMODE's VARMOD
-    set, bit 0 of each line buffer word chooses its coding; set, bits 1 to 5 are green, 6 to 10 blue
-    and 11 to 15 red; clear, the word "is treated as a CRY pixel", which it gives as the way to put
+57. **Variable mode with the mode RGB16 (beyond the manual; the netlist agrees).** The manual:
+    with VMODE's VARMOD set, bit 0 of each line buffer word chooses its coding; set, bits 1 to 5
+    are green, 6 to 10 blue and 11 to 15 red; clear, the word "is treated as a CRY pixel", which it gives as the way to put
     an RGB window on a CRY background. It says nothing of VARMOD with MODE other than CRY. A retail
     platform game (all three of its versions here) and a homebrew shooter's demo set VARMOD with
     MODE at RGB16, and their palettes are plain 16-bit RGB: ramps of colour in which bit 0 is
@@ -653,4 +725,6 @@ does (`src/jerry.c`, from `charTime` to `uartStatus`):
     striped and speckled; the games plainly expect RGB throughout. The code reads a word with bit 0
     clear as MODE says, CRY or RGB16, and one with it set as RGB with green in bits 1 to 5
     (`convertLine` and `colourAt`, `src/tom.c`). With MODE at CRY that is the manual's rule, and of
-    the 93 cartridges here only those four change.
+    the 93 cartridges here only those four change. The netlist does the same: a word is converted
+    as RGB if MODE is RGB16, whatever bit 0 is, or if VARMOD is set and bit 0 is 1, and with VARMOD
+    set bit 0 is made 0 first (PIX.NET), so green's lowest bit is lost either way.

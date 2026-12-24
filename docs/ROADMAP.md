@@ -36,7 +36,8 @@ work.
   toggles only for an interlaced display, as the manual has it. The unaligned word access needs
   the 68000's address errors: the shared core has them, but only with its instructions split into
   functions (unsplit, the compile needs more than 8 GB), and the split costs 1-13% on a Cortex-A55,
-  so they are left out for now. The blitter's bit-mask test is open question 10. The rest were looked at and leave the code as it is: the
+  so they are an option, Address Errors (off), which runs a second copy of the 68000 built that way
+  (`src/cpufault.c`). The blitter's bit-mask test is open question 10. The rest were looked at and leave the code as it is: the
   sound processor running past its 4,096 NOPs follows from the 68000's cartridge reads at the slowest
   ROM speed, which the test's header selects (18 ticks a word, from the manual's timing diagram; the
   test was sized for a faster 68000); an interrupt the graphics processor or Tom has disabled is not
