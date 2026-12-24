@@ -36,7 +36,7 @@ work.
   toggles only for an interlaced display, as the manual has it. The unaligned word access needs
   the 68000's address errors: the shared core has them, but only with its instructions split into
   functions (unsplit, the compile needs more than 8 GB), and the split costs 1-13% on a Cortex-A55,
-  so they are left out for now. Still to look at: the blitter's bit-mask expansion, interrupts
+  so they are left out for now. The blitter's bit-mask test is open question 10. Still to look at: interrupts
   latched while not enabled (the graphics processor's and Tom's gate for Jerry), the sound
   processor running past its NOPs, and the 3 bus contention tests.
 - **Cartridges with more than a ROM.** The EEPROM comes in its three sizes (open question 22),

@@ -91,7 +91,18 @@ with Jerry's timer, which runs here as it is (56).
    wrong addresses; A2's Y-add tied to A1's), a blit stopped by the collision logic, BUSHI.
 10. **ADDDSEL** adds the source to the destination as signed offsets, the intensity and each of a
     16-bit pixel's two colour fields stopping at their ends; **BCOMPEN** uses the lowest bit of a
-    source pixel wider than one bit. Neither was checked against anything.
+    source pixel wider than one bit. ADDDSEL was checked against nothing. For BCOMPEN, the manual
+    has the bit chosen from the source data register by a counter that starts again with each
+    line, patterns up to eight pixels wide, and whole phrases only with 8-bit pixels; a translation
+    of Tom's netlist into an FPGA core (the MiSTer Jaguar core) takes it from the low byte of the
+    aligned source data, the bit picked in pixel mode by the inner counter's low three bits (with
+    `big_pix`, through a register stage) and in a phrase of 8-bit pixels lane by lane. For a source
+    of one bit a pixel, how fonts are drawn, that comes to the same pixels; it differs for a wider
+    source. Of the 93 cartridges only one blits with BCOMPEN from a wider source (about 1,100 blits
+    in 3,000 frames, the source not read), and its mask byte is always 0, so every rule paints the
+    same; the code is left as it is until something shows the order. The other emulator's test of
+    it (a source byte at the phrase's first address, read in phrase mode) expects that byte to be
+    the mask, which the netlist does not do.
 11. **RISC instruction times.** One tick an instruction, and the pipeline's waits (the manual's
     scoreboard and the netlist notes): two ticks for an instruction that reads a register a load
     just before it is bringing; one for one that reads the register the instruction before it writes
