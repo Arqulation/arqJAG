@@ -1396,8 +1396,8 @@ void tomHalfLine(void) {
 	bool wrapped = false;
 	if (++T.vc > last) {
 		T.vc = 0;
-		// An odd count of half lines is an interlaced display: the fields take turns.
-		T.field = last & 1 ? 0 : T.field ^ 1;
+		// VC's bit 11 turns over with every field, interlaced or not (the netlist's VID.NET).
+		T.field ^= 1;
 		wrapped = true;
 	}
 	// The display's lines are a latch (the netlist, VID.NET): set in half line VDB, cleared in half line

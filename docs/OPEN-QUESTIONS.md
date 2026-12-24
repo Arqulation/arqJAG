@@ -112,7 +112,9 @@ with Jerry's timer, which runs here as it is (56).
     in 3,000 frames, the source not read), and its mask byte is always 0, so every rule paints the
     same; the code is left as it is until something shows the order. The other emulator's test of
     it (a source byte at the phrase's first address, read in phrase mode) expects that byte to be
-    the mask, which the netlist does not do.
+    the mask. The netlist takes the last one: source and destination are both at pixel 0 there, so
+    the source is shifted by nothing (ACONTROL.NET) and the comparator has the phrase's low byte
+    (DATA.NET), which is 0 in the test, and a console would paint none of its pixels.
 11. **RISC instruction times.** One tick an instruction, and the pipeline's waits (the manual's
     scoreboard and the netlist notes): two ticks for an instruction that reads a register a load
     just before it is bringing; one for one that reads the register the instruction before it writes
@@ -216,7 +218,9 @@ with Jerry's timer, which runs here as it is (56).
     (VDE is past the last line): with the video interrupt at the start of half line VI and the
     object processor at the start of each line, an object processor interrupt fell between the two
     writes and left the processor's interrupt mask set for good. Lines start on even counts of VC
-    only, so an interlaced display is shown as its fields one after another. The picture is what
+    only, so an interlaced display is shown as its fields one after another. VC's bit 11, the
+    field, turns over at the end of every field, interlaced or not (the netlist's VID.NET, which
+    has no other condition on it). The picture is what
     lies between HBE and HBB and between VBE and VBB. A program may change the pixel width part way
     down the picture: the picture is made as wide as the narrowest pixel the field before used, and
     each line fills it at its own width (`showLine`).

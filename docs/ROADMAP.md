@@ -29,24 +29,24 @@ work.
 - **Hardware tests.** The other open-source Jaguar emulator's 152 small test cartridges (memory,
   timing, interrupts, blitter, both RISC processors, object processor, bus), assembled here with
   rmac after small changes to their header and macros, run without a boot ROM (`jagrun -M 100000:4`
-  reads each one's result): 133 pass in all three modes, and 2 more given longer, since the 68000
-  here is slower on cartridge reads. They encode that emulator's expectations, so each failure is
-  a question, not a verdict. 5 test that emulator's own boot code and its 68020 instructions; 3
-  hang because their handlers never clear Tom's latch, as they would on the console; the field bit
-  toggles only for an interlaced display, as the manual has it. The unaligned word access needs
-  the 68000's address errors: the shared core has them, but only with its instructions split into
-  functions (unsplit, the compile needs more than 8 GB), and the split costs 1-13% on a Cortex-A55,
-  so they are an option, Address Errors (off), which runs a second copy of the 68000 built that way
-  (`src/cpufault.c`). The blitter's bit-mask test is open question 10. The rest were looked at and leave the code as it is: the
-  sound processor running past its 4,096 NOPs follows from the 68000's cartridge reads at the slowest
-  ROM speed, which the test's header selects (18 ticks a word, from the manual's timing diagram; the
-  test was sized for a faster 68000); an interrupt the graphics processor or Tom has disabled is not
-  latched, which is what Tom's netlist does (the graphics processor's latch takes the request ANDed
-  with its enable, and Tom's interrupt from Jerry is the rising edge of Jerry's line, ANDed with the
-  enable then), so the two tests expecting it latched expect what the chips don't do; and the 3 bus
-  tests are placeholders (one fails on any emulator without a refresh model; two want an 8 KB blit
-  to slow the 68000 by 50 half lines, about 3 ms, not a measured figure, while this blitter's copy
-  speed was checked against a console to within 10%).
+  reads each one's result). 137 pass: 134 in 600 frames, 2 more given 4,000 (the 68000's cartridge
+  reads take their real time here) and the unaligned access with the Address Errors option. They
+  encode that emulator's expectations, and the other 15 expect what the console doesn't do:
+  - 3 read what that emulator's own boot code leaves in RAM. Atari's boot ROM leaves vectors 4 and
+    100 and address 804 empty when it starts a cartridge, as a start without it does here.
+  - 2 want 68020 instructions, which the console's 68000 doesn't have.
+  - 3 have interrupt handlers that never clear Tom's latch. The latch holds the 68000's interrupt
+    until INT1 clears it (the netlist's MISC.NET), so the handler is entered again for ever.
+  - 2 want an interrupt remembered that was disabled when it came. Both latches take the request
+    ANDed with its enable, and Tom's from Jerry only at the rising edge of Jerry's line.
+  - 1 wants the blitter's bit mask from the first byte of a source phrase; the comparator has the
+    last byte of the aligned source (open question 10).
+  - 1 has the 68000 stop the sound processor before it runs past 4,096 instructions, with a loop
+    that takes 4,200 ticks at the ROM speed the test's header selects (18 ticks a word, which a
+    console's own timing bears out, open question 28).
+  - 2 want an 8 KB blit to slow the 68000 by 50 half lines, about 3 ms, not a measured figure; here
+    it is 14, and this blitter's copy speed is within 10% of a filmed console's.
+  - 1 is written to fail always, as a reminder that emulator has no memory refresh.
 - **Cartridges with more than a ROM.** The EEPROM comes in its three sizes (open question 22),
   and a GameDrive's page register moves the cartridge's 1 MB pages (42). The rest of the GameDrive
   (its memory card, its files, writing to its memory) and the other hardware some aftermarket
