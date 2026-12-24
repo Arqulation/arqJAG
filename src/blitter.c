@@ -532,6 +532,11 @@ static inline ALWAYS_INLINE void blitAs(int who, u32 const cmd) {
 		hiTex = hiTexOf(&t);
 	}
 	u64 ticks = 0, budget = 1u << 24;
+	// Between lines the outer loop's states, a tick each: A1's fractional step (which goes on to its
+	// whole step), A1's whole step, A2's step, as each is asked for (the netlist's OUTER.NET); with none,
+	// the next line starts at once.
+	u32 const gap = (cmd & UPDA1F ? 2u : cmd & UPDA1 ? 1u : 0u) + (cmd & UPDA2 ? 1u : 0u);
+	bool first = true;
 	u32 row = jag.dramRow, opened = 0, lastS = ~0u, lastD = ~0u, lastW = ~0u, lastSZ = ~0u, lastDZ = ~0u, lastWZ = ~0u;
 	for (; outer && budget; outer--) {
 		// A count of zero is one step of the loop: a pixel, or what is left of a phrase.
@@ -539,7 +544,8 @@ static inline ALWAYS_INLINE void blitAs(int who, u32 const cmd) {
 		if (!count) {
 			count = phrase ? perPhrase - ((u32) (dst->x >> 16) & (perPhrase - 1)) : 1;
 		}
-		ticks += 4;
+		ticks += first ? 0 : gap;
+		first = false;
 		if (plain && count >= plainFrom) {
 			u32 const n = count < budget ? count : (u32) budget;
 			u32 dbit, sbit = 0;

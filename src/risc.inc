@@ -195,9 +195,10 @@ void RISC_NAME(RegWrite)(u32 reg, u32 v, bool self) {
 		if (v & 2) {
 			RISC_NAME(CpuInt)();
 		}
-		// Interrupt 0 forced on a stopped processor isn't kept: cartridges do it to shut down whatever
-		// program may be running, then start one that has interrupt 0 enabled and must not get it.
-		if ((v & 4) && CHIP.go) {
+		// Interrupt 0 forced is a request like any other source's, kept only while interrupt 0 is enabled
+		// (RISC_NAME(Interrupt)): cartridges force it on a stopped processor to shut down whatever program
+		// may be running, then start one that has interrupt 0 enabled and must not get it.
+		if ((v & 4) && (CHIP.flags >> 4 & 1)) {
 			CHIP.latch |= 1;
 		}
 		CHIP.single = v >> 3 & 1;
@@ -262,9 +263,9 @@ static void RISC_NAME(RamBusWrite16)(u32 a, u16 v, u16 mask) {
 	RISC_NAME(RamWrite)(a, CHIP.busHold << 16 | (now & 0xffff & ~(u32) mask) | (v & mask));
 }
 
-// An interrupt asked for by one of the chip's sources. One that comes while the processor is stopped,
-// or while that interrupt isn't enabled, isn't kept (as Tom's and Jerry's own latches keep only
-// enabled sources), like interrupt 0 forced on a stopped processor (see the control register).
+// An interrupt asked for by one of the chip's sources. One that comes while that interrupt isn't
+// enabled isn't kept, as Tom's and Jerry's own latches keep only enabled sources: the netlist's latch
+// takes the request ANDed with its enable, whether the processor is running or not (INTER-UA.NET).
 // Programs enable an interrupt before the registers its handler works with are set up: a sound
 // program several cartridges share enables the serial interrupt in its first instructions, after the
 // serial port has been interrupting all the while it was being loaded, and a cartridge's sound program
@@ -275,7 +276,7 @@ void RISC_NAME(Interrupt)(u32 n) {
 	if (RISC_DSP) {
 		enabled |= CHIP.flags >> 11 & 0x20;
 	}
-	if (!CHIP.go || !(enabled >> n & 1)) {
+	if (!(enabled >> n & 1)) {
 		return;
 	}
 	RISC_NAME(Touched)++;

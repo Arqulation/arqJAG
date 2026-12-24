@@ -18,13 +18,8 @@
 
 #define T jag.tom
 
-// The manual has a graphics processor object act only on the line its YPOS names (or every line, for
-// 7FF). A test program written for the machine leaves YPOS at 0 and needs the interrupt on whichever
-// line the object processor comes to the object, so that is what is done; one builds the manual's rule
-// to compare. docs/OPEN-QUESTIONS.md has this among the sources' disagreements.
-#ifndef GPU_OBJECT_BY_LINE
-#define GPU_OBJECT_BY_LINE 0
-#endif
+// A graphics processor object interrupts on whichever line the object processor comes to it: Atari's
+// own corrections to the manual say it has no YPOS (docs/OPEN-QUESTIONS.md, 1).
 
 // The CRY colour table's red and green corners, from the Jaguar Technical Reference Manual's table as
 // MAME carries it (src/mame/video/jaguar.c, BSD-3-Clause, Aaron Giles): a colour is these scaled by
@@ -907,10 +902,6 @@ static void opRun(void) {
 			break;
 		}
 		case 2:  // a graphics processor object: its interrupt, and a wait for the flag register
-			if (GPU_OBJECT_BY_LINE && ypos != vc && ypos != 0x7ff) {
-				a = next;
-				break;
-			}
 			T.ob = p0;
 			T.opAt = next;
 			T.opWaiting = 1;
