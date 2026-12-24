@@ -36,9 +36,16 @@ work.
   toggles only for an interlaced display, as the manual has it. The unaligned word access needs
   the 68000's address errors: the shared core has them, but only with its instructions split into
   functions (unsplit, the compile needs more than 8 GB), and the split costs 1-13% on a Cortex-A55,
-  so they are left out for now. The blitter's bit-mask test is open question 10. Still to look at: interrupts
-  latched while not enabled (the graphics processor's and Tom's gate for Jerry), the sound
-  processor running past its NOPs, and the 3 bus contention tests.
+  so they are left out for now. The blitter's bit-mask test is open question 10. The rest were looked at and leave the code as it is: the
+  sound processor running past its 4,096 NOPs follows from the 68000's cartridge reads at the slowest
+  ROM speed, which the test's header selects (18 ticks a word, from the manual's timing diagram; the
+  test was sized for a faster 68000); an interrupt the graphics processor or Tom has disabled is not
+  latched, which is what Tom's netlist does (the graphics processor's latch takes the request ANDed
+  with its enable, and Tom's interrupt from Jerry is the rising edge of Jerry's line, ANDed with the
+  enable then), so the two tests expecting it latched expect what the chips don't do; and the 3 bus
+  tests are placeholders (one fails on any emulator without a refresh model; two want an 8 KB blit
+  to slow the 68000 by 50 half lines, about 3 ms, not a measured figure, while this blitter's copy
+  speed was checked against a console to within 10%).
 - **Cartridges with more than a ROM.** The EEPROM comes in its three sizes (open question 22),
   and a GameDrive's page register moves the cartridge's 1 MB pages (42). The rest of the GameDrive
   (its memory card, its files, writing to its memory) and the other hardware some aftermarket
