@@ -26,10 +26,19 @@ work.
   39).
 - **The boot ROM** runs to its end and starts a cartridge. Its check of the cartridge has only
   been run on images that pass it.
-- **Hardware tests.** The other open-source Jaguar emulator's tests include some 150 small test
-  cartridges in source form (memory, timing, interrupts, blitter, both RISC processors, object
-  processor, bus). Only the one that was already assembled was run here; the rest need a 68000
-  assembler. They encode that emulator's expectations, so each failure is a question, not a verdict.
+- **Hardware tests.** The other open-source Jaguar emulator's 152 small test cartridges (memory,
+  timing, interrupts, blitter, both RISC processors, object processor, bus), assembled here with
+  rmac after small changes to their header and macros, run without a boot ROM (`jagrun -M 100000:4`
+  reads each one's result): 133 pass in all three modes, and 2 more given longer, since the 68000
+  here is slower on cartridge reads. They encode that emulator's expectations, so each failure is
+  a question, not a verdict. 5 test that emulator's own boot code and its 68020 instructions; 3
+  hang because their handlers never clear Tom's latch, as they would on the console; the field bit
+  toggles only for an interlaced display, as the manual has it. The unaligned word access needs
+  the 68000's address errors: the shared core has them, but only with its instructions split into
+  functions (unsplit, the compile needs more than 8 GB), and the split costs 1-13% on a Cortex-A55,
+  so they are left out for now. Still to look at: the blitter's bit-mask expansion, interrupts
+  latched while not enabled (the graphics processor's and Tom's gate for Jerry), the sound
+  processor running past its NOPs, and the 3 bus contention tests.
 - **Cartridges with more than a ROM.** The EEPROM comes in its three sizes (open question 22),
   and a GameDrive's page register moves the cartridge's 1 MB pages (42). The rest of the GameDrive
   (its memory card, its files, writing to its memory) and the other hardware some aftermarket

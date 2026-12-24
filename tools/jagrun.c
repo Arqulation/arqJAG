@@ -26,6 +26,7 @@
 //                    turn a rotary controller this many quarter cycles a frame (clockwise
 //                    positive) over these frames; up to 16 of these
 //     -t             a state saved and loaded back every 60 frames
+//     -M addr[:n]    print n longs (4) of main RAM from addr (hex) at the end
 //     -i mask        interpret, never compile, the graphics processor (1), the sound processor (2) or
 //                    both (3): what compiled code changes, if anything
 //     -e file        the cartridge's EEPROM, read before and written after
@@ -232,6 +233,7 @@ int main(int argc, char** argv) {
 	bool pal = false, states = false, list = false, eeShow = false, hires = false;
 	int eeBits = 0;
 	const char* link = NULL;
+	unsigned memAt = 0, memLongs = 0;
 	const char *bios = NULL, *dir = ".", *audio = NULL, *program = NULL, *ram = NULL, *eeprom = NULL;
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "-f") && i + 1 < argc) {
@@ -243,6 +245,10 @@ int main(int argc, char** argv) {
 			pal = true;
 		} else if (!strcmp(argv[i], "-t")) {
 			states = true;
+		} else if (!strcmp(argv[i], "-M") && i + 1 < argc) {
+			char* end;
+			memAt = (unsigned) strtoul(argv[++i], &end, 16);
+			memLongs = *end == ':' ? (unsigned) atoi(end + 1) : 4;
 		} else if (!strcmp(argv[i], "-i") && i + 1 < argc) {
 			int const mask = atoi(argv[++i]);
 			gpuInterpret(mask & 1);
@@ -307,7 +313,7 @@ int main(int argc, char** argv) {
 		}
 	}
 	if (!program) {
-		fprintf(stderr, "usage: jagrun [-f frames] [-m exact|balanced|fast] [-p] [-2] [-b bios] [-s n] [-o dir] [-a file] [-k frame:pad[:slot[:last]]] [-T mask] [-R mask] [-w from:last:turn[:port]] [-t] [-i mask] [-l] [-r file] [-e file] [-E bits] [-L in:out[:n]] program\n");
+		fprintf(stderr, "usage: jagrun [-f frames] [-m exact|balanced|fast] [-p] [-2] [-b bios] [-s n] [-o dir] [-a file] [-k frame:pad[:slot[:last]]] [-T mask] [-R mask] [-w from:last:turn[:port]] [-t] [-M addr[:n]] [-i mask] [-l] [-r file] [-e file] [-E bits] [-L in:out[:n]] program\n");
 		return 2;
 	}
 	size_t size, biosSize = 0;
@@ -434,6 +440,13 @@ int main(int argc, char** argv) {
 		jag.dsp.go ? "running" : "stopped");
 	if (list) {
 		showList();
+	}
+	if (memLongs) {
+		printf("ram %06x", memAt);
+		for (unsigned n = 0; n < memLongs && memAt + 4 * n + 4 <= JAG_RAM_SIZE; n++) {
+			printf(" %08x", ramRead32(memAt + 4 * n));
+		}
+		printf("\n");
 	}
 	if (eeShow) {
 		printf("program crc %08x  eeprom %u address bits%s\n", jagProgramCrc(), jag.jerry.eeprom.addressBits,
