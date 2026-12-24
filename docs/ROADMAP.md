@@ -107,8 +107,9 @@ work.
 ## Speed
 
 - **Full speed on the RK3566 handhelds.** On an RG353M (Cortex-A55 at 1.8 GHz) Fast runs the eight
-  cartridges timed at 80 to 158 frames a second over their demos, and Exact and Balanced are short
-  of 60 on three of them (README). Done so far, each leaving every picture and sound as it was: the
+  cartridges timed at 90 to 144 frames a second over their demos, and Exact and Balanced are short
+  of 60 on three of them, at 44 to 53 (README). Done so far, each leaving every picture and sound as
+  it was: the
   object processor draws an unscaled bitmap phrase by phrase, reads a phrase with one load, skips a
   phrase of zeros that would draw nothing (transparent, or added with a colour of 0) and has a loop
   of its own for 16-bit pixels; a line is put out by one loop for each colour mode, a CRY pixel
@@ -117,7 +118,7 @@ work.
   own; and in Fast a RISC processor's wait (a few compiled blocks that store nothing, read only RAM
   and come round with every register as it was) is passed over by whole rounds. On the handheld
   these took the slowest cartridge's demo from 52 to 83 frames a second, and the slowest of the
-  eight is now at 80. A profile of the slowest in Fast now: the object processor and the line
+  eight to 80. A profile of the slowest in Fast then: the object processor and the line
   output 19%, the RISC processors' run loops, wait search and interpreted instructions 18% (the
   wait search's state copies and compares 5% of it), the blitter 13% (most of it the
   pixel-at-a-time loop for Z-buffered, shaded spans), the 68000 with its reads of the bus 13%.
@@ -211,7 +212,8 @@ work.
   is the same as interpreted: all 93 cartridges in all three modes on x86-64 and ARM, and the discs.
   On a Retroid Pocket Nova's Cortex-A510, one run at a time over 3,600 frames, Balanced became 1.5 to
   2.2 times as fast on eight of nine cartridges and Exact 1.1 to 2.2 times (the ninth does little on
-  the RISC processors). The speed table in the README is from before. Tried and not kept: passing
+  the RISC processors). On an RG353M three discs in Balanced went from 38 to 50 frames a second in
+  1.2 to 74 to 91, and in Exact from 21 to 49 to 27 to 86. Tried and not kept: passing
   over waits by whole rounds as Fast does (it changed the pictures of 3 cartridges in Balanced and 8
   in Exact), and passing over a jump to itself exactly while interpreting turns under 16 ticks (both
   exact, but 2 to 9% slower).

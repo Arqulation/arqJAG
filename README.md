@@ -64,26 +64,25 @@ played:
 | Mini PC, AMD Ryzen 7 8745H, otherwise idle | First 900 frames of eight cartridges | 355 to 623 | 373 to 652 | 649 to 1,260 |
 | Mini PC | Frames 1,800 to 3,600 of the same eight (their self-running demos) | 274 to 531 | 282 to 549 | 525 to 1,154 |
 | Mini PC, through the libretro core | First 3,000 frames of three discs | | | 797 to 1,042 |
-| Raspberry Pi 5 (Cortex-A76) | First 900 frames of the same eight | 222 to 358 | 239 to 369 | 394 to 793 |
-| Raspberry Pi 5 | Frames 1,800 to 3,600 of the same eight | 181 to 333 | 187 to 340 | 380 to 634 |
-| Raspberry Pi 5, through the libretro core | First 3,000 frames of three discs | | | 498 to 623 |
-| RG353M (RK3566, Cortex-A55 at 1.8 GHz), otherwise idle | First 900 frames of the same eight | 56 to 90 | 59 to 92 | 89 to 188 |
-| RG353M | Frames 1,800 to 3,600 of the same eight | 45 to 83 | 46 to 82 | 80 to 158 |
-| RG353M, through the libretro core | First 3,000 frames of three discs | | | 104 to 146 |
+| Raspberry Pi 5 (Cortex-A76) | First 900 frames of the same eight | 262 to 734 | 418 to 746 | 486 to 911 |
+| Raspberry Pi 5 | Frames 1,800 to 3,600 of the same eight | 218 to 561 | 242 to 522 | 470 to 676 |
+| Raspberry Pi 5, through the libretro core | First 3,000 frames of three discs (CHD) | 137 to 482 | 391 to 519 | 403 to 585 |
+| RG353M (RK3566, Cortex-A55 at 1.8 GHz), otherwise idle | First 900 frames of the same eight | 50 to 153 | 78 to 160 | 116 to 222 |
+| RG353M | Frames 1,800 to 3,600 of the same eight | 44 to 103 | 47 to 94 | 90 to 144 |
+| RG353M, through the libretro core | First 3,000 frames of three discs (CHD) | 27 to 86 | 74 to 91 | 85 to 130 |
 | Retroid Pocket Nova (SM8550), on its Cortex-X3 at 2.96 GHz | First 900 frames of the same eight | 407 to 689 | 422 to 693 | 705 to 1,299 |
 | Retroid Pocket Nova, Cortex-X3 | Frames 1,800 to 3,600 of the same eight | 311 to 643 | 327 to 636 | 566 to 1,059 |
 | Retroid Pocket Nova, on a Cortex-A715 at 2.8 GHz | First 900 frames of the same eight | 278 to 450 | 304 to 461 | 534 to 1,025 |
 | Retroid Pocket Nova, Cortex-A715 | Frames 1,800 to 3,600 of the same eight | 218 to 390 | 227 to 417 | 468 to 818 |
 | Retroid Pocket Nova, through the libretro core | First 3,000 frames of three discs, Cortex-X3 / A715 | | | 836 to 1,097 / 616 to 777 |
 
-Fast's shorter turns after the 68000 writes to a RISC processor came after the rest of the table was
-measured. The Nova's Cortex-X3 Fast figures are from after it; the build before it, timed the same
-day, gave 726 to 1,333 and 586 to 1,071, so the change costs up to about 3% there, and the other Fast
-figures are likely that much lower now. On the RG353M Fast is above full speed for all eight cartridges, the slowest at 80 frames a second
-over its demo; Exact and Balanced are short of 60 on three of the eight there. On the Nova's A715
-cores every mode is above 200 frames a second for all eight. A frontend's picture and sound cost
-more on top of these figures. Later changes (docs/ROADMAP.md, Speed) made Fast up to 26% faster
-again on the handhelds' slower cores; the table is from before them.
+The Raspberry Pi 5 and RG353M figures are from 24 December 2026, after Exact and Balanced went onto the
+recompiler. The mini PC's and the Nova's are from before that and from before later speed work
+(docs/ROADMAP.md, Speed), so Exact and Balanced should be faster there than shown. The discs' times
+include starting the core. On the RG353M Fast is above full speed for all eight cartridges, the slowest
+at 90 frames a second over its demo, and for the three discs; Balanced is short of 60 on three of the
+eight, over their demos only (47 to 53), and Exact on the same three (44 to 53), on the start of a
+fourth (50) and on two of the discs. A frontend's picture and sound cost more on top of these figures.
 
 ## Building
 
