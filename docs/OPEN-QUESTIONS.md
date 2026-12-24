@@ -406,8 +406,16 @@ so much of this is held to by that check; the rest is marked.
     change routine): the answer is 03xx with bit 0 set while the lid is shut, and stop answers 0402
     while the drive isn't ready (the lid open, or no disc). A session that isn't there answers 0400.
     The mode's low two bits are 1 for single speed and 2 for double, and bit 3 is CD-ROM data (the
-    ROM's own mode routine makes it so). Guesses: every answer comes at once, with no seek time; the disc is
-    under the head as soon as it is asked for; the answers to 04, 05, 18, 51 and 70 are from memory.
+    ROM's own mode routine makes it so). An answer comes 0.3 ms after its command, and a disc asked
+    for starts to play then: the drive is a processor of its own at the end of a serial bus (the
+    unit's schematic), but no document gives its times. The programs bound it. It can't be at once:
+    the read routine discs share takes any answer it finds waiting as a seek's, and a disc that
+    pauses the drive as it starts a game waits for the pause's answer with the 68000; with the
+    answer there in the same tick, that routine, still at work on the last block, took it, and the
+    disc stopped there for good. Nor much over 0.75 ms: Atari's CD BIOS leaves an answer unread when
+    it sets the mode, and its read, as soon as that after, drops one only if it has come (at 1 ms
+    some ten discs stopped). Guesses: the 0.3 ms; no seek or spin-up time beyond it; the answers to
+    04, 05, 18, 51 and 70 are from memory.
 36. **A disc's data as words.** The disc holds data with each pair of bytes swapped, so a long of
     data is two 16-bit samples; the first is a right-channel word and the second the left-channel
     word of the next sample. Every one of the 28 discs looked at has its header at an offset of 2

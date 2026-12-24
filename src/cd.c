@@ -34,10 +34,27 @@ static void interrupt(u32 enable) {
 	}
 }
 
+// The drive is a processor of its own at the end of a serial bus, so its answer comes a while after the
+// command. No document says how long; the programs bound it. The read routine discs share takes any
+// answer waiting as its seek's, so a pause answered at once could be taken by that routine, still at
+// work on the last block, and the 68000 waited for it for ever. And Atari's CD BIOS leaves an answer
+// unread when it sets the mode, which its read drops only if it has come by then, as little as
+// three quarters of a millisecond later. 0.3 ms is between the two.
+static u64 answerTicks(void) {
+	return jag.clockRate * 3 / 10000;
+}
+
 static void answer(u16 word) {
-	if (C.responseCount < 512) {
-		C.response[(C.responseAt + C.responseCount++) & 511] = word;
+	if (C.responseCount + C.responseComing < 512) {
+		C.response[(C.responseAt + C.responseCount + C.responseComing++) & 511] = word;
 	}
+	jagSchedule(EV_CD_ANSWER, jag.cpu.clock + answerTicks());
+}
+
+void cdAnswerEvent(void) {
+	jagSchedule(EV_CD_ANSWER, JAG_NEVER);
+	C.responseCount += C.responseComing;
+	C.responseComing = 0;
 	C.ctrl |= B_RX;
 	interrupt(B_RX_ENABLE);
 }
@@ -53,13 +70,14 @@ static u64 samplePeriod(void) {
 	return jag.clockRate / ((C.mode & 3) == 2 ? 88200 : 44100);
 }
 
+// The disc plays from here when the drive answers that it does.
 static void play(i32 lba) {
 	C.lba = lba;
 	C.sectorAt = 2352;
 	C.word = 0;
 	C.playing = 1;
 	C.paused = 0;
-	jagSchedule(EV_CD, jag.cpu.clock + samplePeriod());
+	jagSchedule(EV_CD, jag.cpu.clock + answerTicks() + samplePeriod());
 }
 
 // A command word: its high byte says what, its low byte is the number that goes with it.
@@ -103,7 +121,7 @@ static void command(u16 word) {
 	case 0x05:  // go on
 		C.paused = 0;
 		if (C.playing) {
-			jagSchedule(EV_CD, jag.cpu.clock + samplePeriod());
+			jagSchedule(EV_CD, jag.cpu.clock + answerTicks() + samplePeriod());
 		}
 		answer(0x0144);
 		break;

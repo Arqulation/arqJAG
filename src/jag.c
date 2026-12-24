@@ -166,6 +166,7 @@ static void runEvents(void) {
 		case EV_JPIT2: jerryTimer(1); break;
 		case EV_I2S: jerryI2s(); break;
 		case EV_CD: cdEvent(); break;
+		case EV_CD_ANSWER: cdAnswerEvent(); break;
 		case EV_BLIT: blitEvent(); break;
 		case EV_UART_TX: jerryUartSent(); break;
 		case EV_UART_RX: jerryUartArrived(); break;
@@ -718,8 +719,8 @@ bool jagStateLoad(const void* from, size_t size) {
 	if (jag.blit.busyUntil > jag.now + 0x800000) {
 		jag.blit.busyUntil = jag.now;
 	}
-	if (jag.cd.responseCount > 512) {
-		jag.cd.responseCount = 0;
+	if (jag.cd.responseCount + jag.cd.responseComing > 512) {
+		jag.cd.responseCount = jag.cd.responseComing = 0;
 	}
 	if (jag.cd.fifoCount > 32) {
 		jag.cd.fifoCount = 0;

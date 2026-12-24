@@ -29,7 +29,7 @@ enum { JAG_AUDIO_RATE = 48000, JAG_AUDIO_MAX = 2048 };
 enum { WHO_M68K, WHO_GPU, WHO_DSP, WHO_OP, WHO_BLIT };
 // What comes round by the clock: Tom's half lines and its timer, Jerry's two timers and its serial
 // words, the CD drive's sectors, and within a line the object processor's start and the video interrupt.
-enum { EV_HALFLINE, EV_TOM_PIT, EV_JPIT1, EV_JPIT2, EV_I2S, EV_CD, EV_BLIT, EV_UART_TX, EV_UART_RX, EV_OP_START, EV_VI, EV_COUNT };
+enum { EV_HALFLINE, EV_TOM_PIT, EV_JPIT1, EV_JPIT2, EV_I2S, EV_CD, EV_BLIT, EV_UART_TX, EV_UART_RX, EV_OP_START, EV_VI, EV_CD_ANSWER, EV_COUNT };
 #define JAG_NEVER UINT64_MAX
 
 // A controller's buttons, as bits of jagPads.
@@ -161,6 +161,7 @@ struct Butch {
 	u32 dscntrl, i2cntrl, sbcntrl, subdata, subdatb, sbTime;
 	u16 response[512];        // the drive's answers not yet read (a long table of contents is five a track)
 	u16 responseAt, responseCount;
+	u16 responseComing;       // how many more are on their way from the drive (EV_CD_ANSWER), kept after those
 	u8 command[4];            // a seek's minute and second, kept until its frame comes
 	u8 mode;                  // the drive's mode: 1 single speed or 2 double in its low bits, bit 3 CD-ROM data
 	u8 playing, paused, session, error;
@@ -540,6 +541,7 @@ void cdPower(void);
 u16 cdRead16(u32 a, int who);
 void cdWrite16(u32 a, u16 v, u16 mask, int who);
 void cdEvent(void);
+void cdAnswerEvent(void);
 // The lid opened (the drive stops and has no disc) or closed, around a frontend changing jagCdToc and
 // jagCdRead to another disc or none (docs/OPEN-QUESTIONS.md, entry 39).
 void cdLid(bool open);
