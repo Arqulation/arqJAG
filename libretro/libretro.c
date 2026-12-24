@@ -66,6 +66,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "arq_jag_resolution", "Resolution", NULL,
 		"How many times the console's resolution the picture is drawn at. At 2x textured walls, floors and "
 		"other surfaces a game draws from a picture it walks in fractions, and objects drawn smaller than they "
+	{ "arq_jag_address_errors", "Address Errors", NULL,
+		"Whether the 68000 takes an address error for a word or long access, or an instruction, at an odd "
+		"address, as the processor does. Off leaves the address's lowest bit out, a few per cent faster; no game "
+		"tested here needs it on.",
+		NULL, "system", { { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "disabled" },
 		"are, show detail the console's picture leaves out; everything else is as the console draws it, "
 		"enlarged. The game runs as it does at 1x.",
 		NULL, "video", { { "1x", NULL }, { "2x", NULL }, { NULL, NULL } }, "1x" },
@@ -1010,6 +1015,7 @@ void retro_run(void) {
 		jagRotaryTurn[port] = jagPort[port] == JAG_PORT_ROTARY ? rotaryTurn(port) : 0;
 	}
 	bool const hi = optionIs(environ_cb, "arq_jag_resolution", "2x");
+	jagAddressErrors = optionIs(environ_cb, "arq_jag_address_errors", "enabled");
 	jagSetHiRes(hi);
 	hiSampling(hi);
 	jagRunFrame();

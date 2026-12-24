@@ -707,6 +707,7 @@ bool jagStateLoad(const void* from, size_t size) {
 		jag.blit.busyUntil = jag.now;
 	}
 	if (jag.cd.responseCount > 512) {
+	cpuLoaded();
 		jag.cd.responseCount = 0;
 	}
 	if (jag.cd.fifoCount > 32) {

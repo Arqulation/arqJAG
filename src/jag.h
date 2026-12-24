@@ -5,6 +5,8 @@
 #define ARQ_JAG_H
 
 #include "common.h"
+// The 68000's registers for address errors, which cpufault.c takes (the Address Errors option).
+#define M68K_FAULTS
 #include "m68k.h"
 #include "risc.h"
 
@@ -452,6 +454,11 @@ void dspPower(void);
 void dspRun(u64 until);
 void dspInterrupt(u32 n);
 u32 dspRegRead(u32 reg);
+void cpuLoaded(void);
+// The 68000 that takes address errors (cpufault.c), run while jagAddressErrors is set.
+extern bool jagAddressErrors;
+void cpuRunFaults(u64 until);
+void cpuFaultsInit(void);
 void dspRegWrite(u32 reg, u32 v, bool self);
 u32 dspRamRead(u32 a);
 void dspRamWrite(u32 a, u32 v);

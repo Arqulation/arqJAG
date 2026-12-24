@@ -26,6 +26,7 @@
 //                    turn a rotary controller this many quarter cycles a frame (clockwise
 //                    positive) over these frames; up to 16 of these
 //     -t             a state saved and loaded back every 60 frames
+//     -A             the 68000 takes address errors (the Address Errors option)
 //     -M addr[:n]    print n longs (4) of main RAM from addr (hex) at the end
 //     -i mask        interpret, never compile, the graphics processor (1), the sound processor (2) or
 //                    both (3): what compiled code changes, if anything
@@ -245,6 +246,8 @@ int main(int argc, char** argv) {
 			pal = true;
 		} else if (!strcmp(argv[i], "-t")) {
 			states = true;
+		} else if (!strcmp(argv[i], "-A")) {
+			jagAddressErrors = true;
 		} else if (!strcmp(argv[i], "-M") && i + 1 < argc) {
 			char* end;
 			memAt = (unsigned) strtoul(argv[++i], &end, 16);
@@ -313,7 +316,7 @@ int main(int argc, char** argv) {
 		}
 	}
 	if (!program) {
-		fprintf(stderr, "usage: jagrun [-f frames] [-m exact|balanced|fast] [-p] [-2] [-b bios] [-s n] [-o dir] [-a file] [-k frame:pad[:slot[:last]]] [-T mask] [-R mask] [-w from:last:turn[:port]] [-t] [-M addr[:n]] [-i mask] [-l] [-r file] [-e file] [-E bits] [-L in:out[:n]] program\n");
+		fprintf(stderr, "usage: jagrun [-f frames] [-m exact|balanced|fast] [-p] [-2] [-b bios] [-s n] [-o dir] [-a file] [-k frame:pad[:slot[:last]]] [-T mask] [-R mask] [-w from:last:turn[:port]] [-t] [-A] [-M addr[:n]] [-i mask] [-l] [-r file] [-e file] [-E bits] [-L in:out[:n]] program\n");
 		return 2;
 	}
 	size_t size, biosSize = 0;
