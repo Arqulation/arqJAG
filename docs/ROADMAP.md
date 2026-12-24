@@ -108,9 +108,8 @@ work.
 
 - **Full speed on the RK3566 handhelds.** On an RG353M (Cortex-A55 at 1.8 GHz) Fast runs the eight
   cartridges timed at 90 to 144 frames a second over their demos, and Exact and Balanced are short
-  of 60 on three of them, at 44 to 53 (README). Done so far, each leaving every picture and sound as
-  it was: the
-  object processor draws an unscaled bitmap phrase by phrase, reads a phrase with one load, skips a
+  of 60 on three of them, at 45 to 55 (README). Done so far, each leaving every picture and sound as
+  it was: the object processor draws an unscaled bitmap phrase by phrase, reads a phrase with one load, skips a
   phrase of zeros that would draw nothing (transparent, or added with a colour of 0) and has a loop
   of its own for 16-bit pixels; a line is put out by one loop for each colour mode, a CRY pixel
   converted with one multiply and not again when it is the same as the one before; the blitter
@@ -213,7 +212,10 @@ work.
   On a Retroid Pocket Nova's Cortex-A510, one run at a time over 3,600 frames, Balanced became 1.5 to
   2.2 times as fast on eight of nine cartridges and Exact 1.1 to 2.2 times (the ninth does little on
   the RISC processors). On an RG353M three discs in Balanced went from 38 to 50 frames a second in
-  1.2 to 74 to 91, and in Exact from 21 to 49 to 27 to 86. Tried and not kept: passing
+  1.2 to 74 to 91, and in Exact from 21 to 49 to 27 to 86. Since then there is four times the room
+  for compiled code (16 MB a processor, used only as it fills): one cartridge that loads code all the
+  time ran out of it 369 times in 45 seconds of Balanced and compiled a million blocks, and over a
+  minute is now 15% faster in Balanced and 20% in Exact on an RG353M, for 16 MB more memory. Tried and not kept: passing
   over waits by whole rounds as Fast does (it changed the pictures of 3 cartridges in Balanced and 8
   in Exact), and passing over a jump to itself exactly while interpreting turns under 16 ticks (both
   exact, but 2 to 9% slower).

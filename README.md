@@ -68,7 +68,7 @@ played:
 | Raspberry Pi 5 | Frames 1,800 to 3,600 of the same eight | 218 to 561 | 242 to 522 | 470 to 676 |
 | Raspberry Pi 5, through the libretro core | First 3,000 frames of three discs (CHD) | 137 to 482 | 391 to 519 | 403 to 585 |
 | RG353M (RK3566, Cortex-A55 at 1.8 GHz), otherwise idle | First 900 frames of the same eight | 50 to 153 | 78 to 160 | 116 to 222 |
-| RG353M | Frames 1,800 to 3,600 of the same eight | 44 to 103 | 47 to 94 | 90 to 144 |
+| RG353M | Frames 1,800 to 3,600 of the same eight | 45 to 103 | 47 to 94 | 90 to 144 |
 | RG353M, through the libretro core | First 3,000 frames of three discs (CHD) | 27 to 86 | 74 to 91 | 85 to 130 |
 | Retroid Pocket Nova (SM8550), on its Cortex-X3 at 2.96 GHz | First 900 frames of the same eight | 407 to 689 | 422 to 693 | 705 to 1,299 |
 | Retroid Pocket Nova, Cortex-X3 | Frames 1,800 to 3,600 of the same eight | 311 to 643 | 327 to 636 | 566 to 1,059 |
@@ -81,7 +81,7 @@ recompiler. The mini PC's and the Nova's are from before that and from before la
 (docs/ROADMAP.md, Speed), so Exact and Balanced should be faster there than shown. The discs' times
 include starting the core. On the RG353M Fast is above full speed for all eight cartridges, the slowest
 at 90 frames a second over its demo, and for the three discs; Balanced is short of 60 on three of the
-eight, over their demos only (47 to 53), and Exact on the same three (44 to 53), on the start of a
+eight, over their demos only (47 to 55), and Exact on the same three (45 to 54), on the start of a
 fourth (50) and on two of the discs. A frontend's picture and sound cost more on top of these figures.
 
 ## Building

@@ -25,7 +25,7 @@
 #include "a64emit.h"
 #endif
 
-enum { JIT_MAX = 48, JIT_CODE = 4 << 20, JIT_EXITS = 4 * JIT_MAX + 4 };
+enum { JIT_MAX = 48, JIT_CODE = 16 << 20, JIT_EXITS = 4 * JIT_MAX + 4 };
 
 struct RISC_NAME(JitBlock) {
 	const void* code;
@@ -64,8 +64,10 @@ static u32 RISC_NAME(LinkCount);
 // was made from, and when the RAM changes under it and the same words come back (programs load one
 // piece of code over another again and again) it is revived, not compiled again. At most JIT_VERSIONS
 // are set aside for one place (code that writes into itself makes new ones all the time); when the
-// room for them or for code runs out, everything starts again.
-enum { JIT_DORMANT = 8192, JIT_DORMANT_WORDS = 1 << 19, JIT_VERSIONS = 8 };
+// room for them or for code runs out, everything starts again. Outside Fast a turn ends at any
+// instruction and a block is made from there, so a program that loads code all the time makes some
+// ten times the blocks: the room is for that (memory never written to isn't used).
+enum { JIT_DORMANT = 32768, JIT_DORMANT_WORDS = 1 << 21, JIT_VERSIONS = 8 };
 struct RISC_NAME(JitDormant) {
 	const void* code;
 	u32 next;    // the next dormant block made at the same place, + 1 (0: none)
