@@ -9,6 +9,7 @@
 #include "files.h"
 #include "libretro.h"
 #include "options.h"
+#include "stickdpad.h"
 #include "workers.h"
 #include <libchdr/chd.h>
 
@@ -101,6 +102,9 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"player's and the others players 6 to 8. A rotary controller is turned with the mouse or the left stick, "
 		"and this player's controller is plugged through it.",
 		NULL, "input", { { "pad", "Controller" }, { "teamtap", "Team Tap" }, { "rotary", "Rotary Controller" }, { NULL, NULL } }, "pad" },
+	{ "arq_jag_left_stick_dpad", "Left Stick as D-Pad", NULL,
+		"The left stick presses the D-pad too. Off: the game ignores the left stick.",
+		NULL, "input", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
 	{ "arq_jag_pro", "Pro Controller", NULL,
 		"L, X and R press the Pro Controller's X, Y and Z buttons, which are the keypad's 9, 8 and 7, in place "
 		"of 1, 2 and 3. L2 and R2 are its shoulder buttons either way (4 and 6).",
@@ -787,23 +791,54 @@ static bool nameHas(const char* path, const char* word) {
 	return false;
 }
 
+// The left stick's job for each player, named for the frontend's remapping: a port set to the rotary
+// controller turns it with the stick (or the mouse), and elsewhere it presses the D-pad if the option is on.
+static bool leftStickDpad;
+static int stickNames = -1;  // what the descriptors were last sent for
+
+static bool rotaryPlayer(unsigned player) {
+	return player < 2 && jagPort[player] == JAG_PORT_ROTARY;
+}
+
+static void readControllerOptions(void) {
+	static const char* const portKeys[2] = { "arq_jag_port1", "arq_jag_port2" };
+	for (int port = 0; port < 2; port++) {
+		jagPort[port] = optionIs(environ_cb, portKeys[port], "teamtap")  ? JAG_PORT_TEAMTAP
+			: optionIs(environ_cb, portKeys[port], "rotary") ? JAG_PORT_ROTARY
+			: JAG_PORT_PAD;
+	}
+	leftStickDpad = !optionIs(environ_cb, "arq_jag_left_stick_dpad", "disabled");
+}
+
 static void describeInput(void) {
+	int const names = leftStickDpad | rotaryPlayer(0) << 1 | rotaryPlayer(1) << 2;
+	if (names == stickNames) {
+		return;
+	}
+	stickNames = names;
 #define D(port, id, text) { port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_##id, text }
 #define PAD(port) D(port, UP, "Up"), D(port, DOWN, "Down"), D(port, LEFT, "Left"), D(port, RIGHT, "Right"), D(port, B, "B"), \
 	D(port, A, "A"), D(port, Y, "C"), D(port, START, "Pause"), D(port, SELECT, "Option"), D(port, L, "1"), D(port, X, "2"), \
 	D(port, R, "3"), D(port, L2, "4"), D(port, R2, "6"), D(port, L3, "*"), D(port, R3, "#"), \
 	{ port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X, "7 / 9" }, \
 	{ port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y, "8 / 0" }
-	static const struct retro_input_descriptor pads[] = {
-		PAD(0), PAD(1), PAD(2), PAD(3), PAD(4), PAD(5), PAD(6), PAD(7),
-		// A port set to the rotary controller turns it with the left stick (or the mouse).
-		{ 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X, "Rotary Controller" },
-		{ 1, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X, "Rotary Controller" },
-		{ 0, 0, 0, 0, NULL },
-	};
-	environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) pads);
+	static const struct retro_input_descriptor pads[] = { PAD(0), PAD(1), PAD(2), PAD(3), PAD(4), PAD(5), PAD(6), PAD(7) };
 #undef D
 #undef PAD
+	enum { PADS = sizeof(pads) / sizeof(pads[0]) };
+	static struct retro_input_descriptor all[PADS + 8 * 2 + 1];
+	memset(all, 0, sizeof(all));
+	memcpy(all, pads, sizeof(pads));
+	struct retro_input_descriptor* next = all + PADS;
+	for (unsigned player = 0; player < 8; player++) {
+		if (rotaryPlayer(player)) {
+			*next++ = (struct retro_input_descriptor) { player, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X, "Rotary Controller" };
+		} else if (leftStickDpad) {
+			*next++ = (struct retro_input_descriptor) { player, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X, "Left / Right" };
+			*next++ = (struct retro_input_descriptor) { player, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y, "Up / Down" };
+		}
+	}
+	environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, all);
 }
 
 static void describeMemory(void) {
@@ -914,6 +949,8 @@ bool retro_load_game(const struct retro_game_info* game) {
 	}
 	jagPower(pal, mode());
 	loaded = true;
+	readControllerOptions();
+	stickNames = -1;
 	describeInput();
 	describeMemory();
 	if (log_cb) {
@@ -954,7 +991,7 @@ unsigned retro_get_region(void) {
 
 // ---- Running
 
-static u32 readPad(unsigned port, bool keypad, bool pro) {
+static u32 readPad(unsigned port, bool keypad, bool pro, bool stick) {
 	static const struct { unsigned id; u32 bit; } buttons[] = {
 		{ RETRO_DEVICE_ID_JOYPAD_UP, PAD_UP }, { RETRO_DEVICE_ID_JOYPAD_DOWN, PAD_DOWN }, { RETRO_DEVICE_ID_JOYPAD_LEFT, PAD_LEFT },
 		{ RETRO_DEVICE_ID_JOYPAD_RIGHT, PAD_RIGHT }, { RETRO_DEVICE_ID_JOYPAD_A, PAD_A }, { RETRO_DEVICE_ID_JOYPAD_B, PAD_B },
@@ -963,8 +1000,9 @@ static u32 readPad(unsigned port, bool keypad, bool pro) {
 		{ RETRO_DEVICE_ID_JOYPAD_L3, PAD_STAR }, { RETRO_DEVICE_ID_JOYPAD_R3, PAD_HASH },
 	};
 	u32 pad = 0;
+	unsigned const directions = stick ? stickDpadHeld(input_state_cb, port) : 0;
 	for (unsigned i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++) {
-		if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, buttons[i].id)) {
+		if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, buttons[i].id) || (directions >> buttons[i].id & 1)) {
 			pad |= buttons[i].bit;
 		}
 	}
@@ -1032,18 +1070,14 @@ void retro_run(void) {
 	input_poll_cb();
 	bool const keypad = !optionIs(environ_cb, "arq_jag_keypad", "disabled");
 	bool const pro = optionIs(environ_cb, "arq_jag_pro", "enabled");
-	static const char* const portKeys[2] = { "arq_jag_port1", "arq_jag_port2" };
-	for (int port = 0; port < 2; port++) {
-		jagPort[port] = optionIs(environ_cb, portKeys[port], "teamtap")  ? JAG_PORT_TEAMTAP
-			: optionIs(environ_cb, portKeys[port], "rotary") ? JAG_PORT_ROTARY
-			: JAG_PORT_PAD;
-	}
+	readControllerOptions();
+	describeInput();
 	// Players 1 and 2 are the controllers plugged into the ports (or a Team Tap's first socket), players 3
 	// to 5 the first port's Team Tap's other sockets and 6 to 8 the second's.
 	static const u8 slotOf[8] = { 0, 4, 1, 2, 3, 5, 6, 7 };
 	for (unsigned player = 0; player < 8; player++) {
 		u32 const slot = slotOf[player];
-		jagPads[slot] = slot % 4 == 0 || jagPort[slot / 4] == JAG_PORT_TEAMTAP ? readPad(player, keypad, pro) : 0;
+		jagPads[slot] = slot % 4 == 0 || jagPort[slot / 4] == JAG_PORT_TEAMTAP ? readPad(player, keypad, pro, leftStickDpad && !rotaryPlayer(player)) : 0;
 	}
 	for (unsigned port = 0; port < 2; port++) {
 		jagRotaryTurn[port] = jagPort[port] == JAG_PORT_ROTARY ? rotaryTurn(port) : 0;

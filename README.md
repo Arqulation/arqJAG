@@ -129,7 +129,7 @@ an earlier version, the unit's memory alone, loads as it was. The controller:
 
 | RetroPad | Jaguar |
 |---|---|
-| D-pad | D-pad |
+| D-pad, left stick | D-pad |
 | B, A, Y | B, A, C |
 | Start, Select | Pause, Option |
 | L, X, R | 1, 2, 3 |
@@ -139,7 +139,9 @@ an earlier version, the unit's memory alone, loads as it was. The controller:
 
 A keyboard's number keys press the first controller's keypad too, with `-` for `*` and `=` for `#`.
 With the Pro Controller option on, L, X and R press its X, Y and Z (the keypad's 9, 8 and 7), and
-L2 and R2 are its shoulder buttons as they are the keypad's 4 and 6 either way.
+L2 and R2 are its shoulder buttons as they are the keypad's 4 and 6 either way. The Left Stick as
+D-Pad option, on by default, is what makes the left stick press the D-pad, on every controller; on a
+port set to the rotary controller the stick turns that instead.
 
 Each port takes a controller, a Team Tap or a rotary controller (the Port 1 and Port 2 options), as
 Atari's hardware release notes describe them. A Team Tap takes four controllers: the first is the
