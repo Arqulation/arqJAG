@@ -143,6 +143,10 @@ L2 and R2 are its shoulder buttons as they are the keypad's 4 and 6 either way. 
 D-Pad option, on by default, is what makes the left stick press the D-pad, on every controller; on a
 port set to the rotary controller the stick turns that instead.
 
+Cheats are Pro Action Replay codes: an address of 6 or 8 digits, then a byte, word or long to hold
+there (`003D00:FFFF`, `00003D00 00FF`), several of them with `+` between. Each is written after every
+frame.
+
 Each port takes a controller, a Team Tap or a rotary controller (the Port 1 and Port 2 options), as
 Atari's hardware release notes describe them. A Team Tap takes four controllers: the first is the
 port's own player (1 or 2), and the other three are players 3 to 5 on the first port and 6 to 8 on
