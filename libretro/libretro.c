@@ -971,6 +971,7 @@ bool retro_load_game_special(unsigned type, const struct retro_game_info* info, 
 
 void retro_unload_game(void) {
 	loaded = false;
+	retro_cheat_reset();
 	jagCdRead = NULL;
 	jag.cd.present = 0;
 	if (disc) {
@@ -987,6 +988,104 @@ void retro_unload_game(void) {
 
 unsigned retro_get_region(void) {
 	return pal ? RETRO_REGION_PAL : RETRO_REGION_NTSC;
+}
+
+// ---- Cheats: Pro Action Replay codes, an address of 6 or 8 digits and a byte, word or long to hold there
+// ("003D00:FFFF", "00003D00 00FF"), several of them with "+" between, written after every frame.
+
+#define CHEATS_MOST 256
+
+static struct Cheat {
+	u32 address, value;
+	unsigned index;
+	u8 size;  // bytes
+} cheats[CHEATS_MOST];
+static unsigned cheatCount;
+
+static int hexValue(char c) {
+	return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
+static bool cheatParse(const char* code, size_t length, struct Cheat* cheat) {
+	while (length && (*code == ' ' || *code == '\t')) {
+		code++;
+		length--;
+	}
+	u8 digits[16];
+	// How many digits come before the first space, and before the last ':', '-' or '.'.
+	unsigned count = 0, atSpace = 0, atMark = 0;
+	for (size_t i = 0; i < length; i++) {
+		int const value = hexValue(code[i]);
+		if (value >= 0) {
+			if (count == sizeof(digits)) {
+				return false;
+			}
+			digits[count++] = (u8) value;
+		} else if (code[i] == ' ' || code[i] == '\t') {
+			atSpace = atSpace ? atSpace : count;
+		} else if (code[i] == ':' || code[i] == '-' || code[i] == '.') {
+			atMark = count;
+		} else {
+			return false;
+		}
+	}
+	unsigned address;  // digits of it
+	if (count == 8) {
+		address = 6;
+	} else if (count == 10) {
+		// 6 and a word, or 8 and a byte: the separator says which.
+		address = atSpace ? atSpace : atMark ? atMark : 6;
+		if (address != 6 && address != 8) {
+			return false;
+		}
+	} else if (count == 12 || count == 16) {
+		address = 8;
+	} else if (count == 14) {
+		address = 6;
+	} else {
+		return false;
+	}
+	cheat->address = cheat->value = 0;
+	for (unsigned i = 0; i < count; i++) {
+		u32* const to = i < address ? &cheat->address : &cheat->value;
+		*to = *to << 4 | digits[i];
+	}
+	cheat->size = (u8) ((count - address) / 2);
+	return true;
+}
+
+static void cheatsApply(void) {
+	for (unsigned i = 0; i < cheatCount; i++) {
+		struct Cheat const* const c = &cheats[i];
+		if (c->size == 1) {
+			jagWrite8(c->address, (u8) c->value, WHO_M68K);
+		} else if (c->size == 2) {
+			jagWrite16(c->address, (u16) c->value, WHO_M68K);
+		} else {
+			jagWrite32(c->address, c->value, WHO_M68K);
+		}
+	}
+}
+
+void retro_cheat_reset(void) {
+	cheatCount = 0;
+}
+
+void retro_cheat_set(unsigned index, bool enabled, const char* code) {
+	unsigned kept = 0;
+	for (unsigned i = 0; i < cheatCount; i++) {
+		if (cheats[i].index != index) {
+			cheats[kept++] = cheats[i];
+		}
+	}
+	cheatCount = kept;
+	while (enabled && code && *code) {
+		size_t const length = strcspn(code, "+\r\n");
+		if (cheatCount < CHEATS_MOST && cheatParse(code, length, &cheats[cheatCount])) {
+			cheats[cheatCount++].index = index;
+		}
+		code += length + (code[length] != 0);
+	}
 }
 
 // ---- Running
@@ -1086,6 +1185,7 @@ void retro_run(void) {
 	jagSetHiRes(hi);
 	hiSampling(hi);
 	jagRunFrame();
+	cheatsApply();
 	if (jagVideoWidth != lastWidth || jagVideoHeight != lastHeight || jagHiRes != lastHi) {
 		struct retro_game_geometry g;
 		geometry(&g);
@@ -1105,7 +1205,7 @@ void retro_run(void) {
 	discSaveOut(false);
 }
 
-// ---- States, saves and cheats
+// ---- States and saves
 
 size_t retro_serialize_size(void) {
 	return jagStateSize();
@@ -1126,15 +1226,6 @@ bool retro_unserialize(const void* data, size_t size) {
 	discSaveOut(true);
 	discSaveIn = true;  // the state's saves, not the file's
 	return true;
-}
-
-void retro_cheat_reset(void) {
-}
-
-void retro_cheat_set(unsigned index, bool enabled, const char* code) {
-	(void) index;
-	(void) enabled;
-	(void) code;
 }
 
 // The cartridge's EEPROM is the game's save, and with a disc the CD unit's own save memory (the
