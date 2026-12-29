@@ -41,6 +41,9 @@ add_test(NAME riscfuzz COMMAND riscfuzz 2000)
 add_executable(savecart tests/savecart.c)
 target_link_libraries(savecart PRIVATE arq_jag)
 add_test(NAME savecart COMMAND savecart)
+add_executable(boot tests/boot.c)
+target_link_libraries(boot PRIVATE arq_jag)
+add_test(NAME boot COMMAND boot)
 
 # The libretro core, with Arqulators' libretro pieces and its disc reader for the CD unit.
 add_library(arq_jag_libretro SHARED libretro/libretro.c)
