@@ -679,6 +679,9 @@ void jagPower(bool pal, int mode) {
 		bootVideo();
 		jag.tom.reg[T_VMODE] = 0x06c1;
 		jag.tom.opOff = 1;
+		// Sound on (JOYSTICK bit 8): some programs never write the register, and no document gives
+		// the bit at power-on.
+		jag.jerry.joyOut = 0x0100;
 	}
 	tomPower();
 	jerryPower();
