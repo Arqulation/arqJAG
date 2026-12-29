@@ -957,6 +957,24 @@ static inline u32 lastHalfLine(void) {
 	return vp < 64 ? (jag.pal ? 623 : 523) : vp;
 }
 
+// Where the line buffer is shown: from HDB1 to HDE, in the picture's columns.
+static void displayWindow(void) {
+	u32 const half = halfLine(), left = T.left, pw = T.pixelWidth;
+	u32 begin = across(T.reg[T_HDB1], half), end = across(T.reg[T_HDE], half);
+	if (end <= begin) {
+		begin = left;
+		end = left + T.width * pw;
+	}
+	displayFrom = begin > left ? (begin - left + pw - 1) / pw : 0;
+	displayTo = end > left ? (end - left) / pw : 0;
+	if (displayTo > T.width) {
+		displayTo = T.width;
+	}
+	if (displayFrom > displayTo) {
+		displayFrom = displayTo;
+	}
+}
+
 // The field's window: from the end of blanking to its start, across and down.
 // A program may change the pixel's width partway down (a wide-pixel picture over a narrow-pixel panel):
 // the picture is made of the narrowest pixel the field before used, and each line fills it at its own
@@ -994,20 +1012,7 @@ static void geometry(void) {
 	T.width = (u16) (width ? width : 1);
 	T.height = (u16) (height ? height : 1);
 	T.pixelWidth = (u16) pw;
-	// Where the line buffer is shown: from HDB1 to HDE, in the picture's columns.
-	u32 begin = across(T.reg[T_HDB1], half), end = across(T.reg[T_HDE], half);
-	if (end <= begin) {
-		begin = left;
-		end = right;
-	}
-	displayFrom = begin > left ? (begin - left + pw - 1) / pw : 0;
-	displayTo = end > left ? (end - left) / pw : 0;
-	if (displayTo > T.width) {
-		displayTo = T.width;
-	}
-	if (displayFrom > displayTo) {
-		displayFrom = displayTo;
-	}
+	displayWindow();
 }
 
 // A line buffer's pixels as a row of the picture, from x to `to`: at is the place in the buffer in
@@ -1473,8 +1478,13 @@ u64 tomBusStretch(u64 ticks) {
 	return longer + longer / line * jagDramOpen();
 }
 
+// A state's field keeps the size it began with: worked out again from the registers, it would lose the
+// narrowest pixel of the field before, and one picture would come out at another width.
 void tomLoaded(void) {
-	geometry();
+	if (!T.pixelWidth || T.pixelWidth > 8) {
+		T.pixelWidth = 8;
+	}
+	displayWindow();
 }
 
 void tomPower(void) {

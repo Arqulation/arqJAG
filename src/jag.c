@@ -61,8 +61,9 @@ void jagStall(u32 ticks) {
 }
 
 // Where each processor's last look in the log ended: its next is at a time a little later, so the
-// cycle it wants is found from there in a step or two. Only a place to start: what is found doesn't
-// depend on it.
+// cycle it wants is found from there in a step or two. The 68000's clock goes back when an interrupt
+// lets it go on past a blit (cpuRaise), and what is found among those times depends on where the look
+// starts: so a state keeps it.
 static u64 jagCpuBusAt[2];
 
 u32 jagCpuBus(int who, u64 when, u64* since, u32 hand, u32 romHand, u32 slow, u32 charge) {
@@ -115,6 +116,11 @@ u32 jagCpuBus(int who, u64 when, u64* since, u32 hand, u32 romHand, u32 slow, u3
 // Where the last search in the other's times ended for each (the first begun after its when): its asks
 // come in order, so the next search starts there.
 static u32 jagRiscBusAt[2];
+
+static void jagBusLooksForget(void) {
+	memset(jagCpuBusAt, 0, sizeof(jagCpuBusAt));
+	memset(jagRiscBusAt, 0, sizeof(jagRiscBusAt));
+}
 
 u32 jagRiscBusWait(int who, u64 when) {
 	int const o = !who;
@@ -626,11 +632,15 @@ void jagPower(bool pal, int mode) {
 	memset(&jag, 0, sizeof(jag));
 	memcpy(jag.cd.eeprom.data, unitSave, sizeof(unitSave));
 	memcpy(jag.saveCartFlash, cartSave, sizeof(cartSave));
+	jagBusLooksForget();
 	jag.jerry.eeprom = eeprom;
 	jag.jerry.eeprom.state = 0;
 	jag.jerry.eeprom.count = 0;
 	jag.jerry.eeprom.writable = 0;
 	jag.jerry.eeprom.out = 1;
+	jag.jerry.eeprom.in = 0;
+	jag.jerry.eeprom.shift = 0;
+	jag.jerry.eeprom.address = 0;
 	jag.cd.present = cd;
 	jag.pal = pal;
 	jag.mode = (u8) mode;
@@ -686,6 +696,12 @@ size_t jagStateSize(void) {
 
 void jagStateSave(void* to) {
 	u8* p = to;
+	for (int who = 0; who < 2; who++) {
+		u64 const back = jag.cpu.busCount - jagCpuBusAt[who];
+		u32 const riscBack = jag.riscBusCount[!who] - jagRiscBusAt[who];
+		jag.cpu.cpuBusBack[who] = (u16) (back < JAG_CPU_LOG ? back : JAG_CPU_LOG);
+		jag.cpu.riscBusBack[who] = (u8) (riscBack < JAG_RISC_LOG ? riscBack : JAG_RISC_LOG);
+	}
 	u32 const size = sizeof(jag);
 	memcpy(p, stateMagic, sizeof(stateMagic));
 	memcpy(p + sizeof(stateMagic), &size, sizeof(size));
@@ -733,6 +749,12 @@ bool jagStateLoad(const void* from, size_t size) {
 	}
 	if (jag.tom.height > JAG_VIDEO_HEIGHT) {
 		jag.tom.height = JAG_VIDEO_HEIGHT;
+	}
+	for (int who = 0; who < 2; who++) {
+		u64 const n = jag.cpu.busCount, back = jag.cpu.cpuBusBack[who];
+		u32 const m = jag.riscBusCount[!who], riscBack = jag.cpu.riscBusBack[who];
+		jagCpuBusAt[who] = n > back ? n - back : 0;
+		jagRiscBusAt[who] = m > riscBack ? m - riscBack : 0;
 	}
 	jag.jerry.uart.queueAt %= JAG_LINK_MAX;
 	if (jag.jerry.uart.queueCount > JAG_LINK_MAX) {

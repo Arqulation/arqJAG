@@ -223,6 +223,10 @@ struct Jaguar {
 		// bus (unless a blit asks for its high priority), and owed is when the last blit it went on past
 		// ends; it waits for that at the write to INT2.
 		u8 raised;
+		// In a state only (jagStateSave): how far back in the bus's logs each RISC processor's last looks
+		// ended. The 68000's times don't always go up, so where a look starts can matter.
+		u16 cpuBusBack[2];
+		u8 riscBusBack[2];
 		u64 owed;
 		// Held: a blit at normal priority (or the wait at INT2) is holding it off and it has begun nothing
 		// since; blitFrom is where it was held from, and an interrupt lets it go on from there.
