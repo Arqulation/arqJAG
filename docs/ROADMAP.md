@@ -205,6 +205,9 @@ work.
   that halves Fast's 80 to 158 frames a second, below full speed for the slowest cartridges. (A
   state load drops the RISC processors' compiled code; keeping it when the RAM it was made from is
   unchanged was tried and made no measurable difference.)
+  A second start, a state loaded back after every frame and two frames of run-ahead each leave the
+  same picture, RAM and state as a plain run: all 93 cartridges over 900 frames in Fast on x86-64
+  (December 2026).
 - **Exact and Balanced on the recompiler.** Done: they run the RISC processors' compiled code,
   which ends a turn at the instruction the interpreter would (a check before each instruction, and
   a jump not taken ends the block, as it ends the interpreter's step), so what they show and play

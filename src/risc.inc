@@ -116,6 +116,11 @@ static u32 RISC_NAME(Touched);
 #define RISC_HAS_JIT 1
 // Which longs of the RAM compiled code was made from: a write to one drops all the code.
 static u8 RISC_NAME(Code)[RISC_RAM_SIZE >> 2];
+// Exit was set only by a store over code, so compiled code leaves in the middle of a block for it. Which
+// longs are marked depends on what has been compiled so far, so Fast goes on from there to where the
+// block would have ended, taking no interrupt and not ending the turn on the way (Run).
+static bool RISC_NAME(CodeStored);
+static u32 RISC_NAME(CodeStoredBy);  // the instruction after that store
 static bool RISC_NAME(JitDirty);
 #else
 #define RISC_HAS_JIT 0
@@ -223,6 +228,8 @@ void RISC_NAME(RamWrite)(u32 a, u32 v) {
 #if RISC_HAS_JIT
 	if (UNLIKELY(RISC_NAME(Code)[i])) {
 		RISC_NAME(JitDirty) = true;
+		RISC_NAME(CodeStored) = !RISC_NAME(Exit);
+		RISC_NAME(CodeStoredBy) = CHIP.pc;
 		RISC_NAME(Exit) = 1;
 	}
 #endif
@@ -315,12 +322,6 @@ static inline u32 RISC_NAME(TakeBus)(u32 size) {
 
 static inline void RISC_NAME(Held)(void) {
 	CHIP.busSince = CHIP.clock;
-#if RISC_HAS_JIT
-	// Not from a wait's round gone round without being kept (riscjit.inc, Probe).
-	if (RISC_NAME(Noting)) {
-		return;
-	}
-#endif
 	jagRiscHeld(RISC_DSP, RISC_NAME(Asked), CHIP.clock);
 }
 
@@ -335,8 +336,9 @@ static inline u32 RISC_NAME(OpWait)(u32 a) {
 static NOINLINE u32 RISC_NAME(LoadOut)(u32 a, u32 size) {
 	a &= 0xffffff;
 #if RISC_HAS_JIT
-	// A wait's round gone round without being kept (riscjit.inc, Probe) reads nothing but RAM.
-	if (UNLIKELY(RISC_NAME(Noting)) && (a >= 0x800000 || RISC_NAME(IsLocal)(a))) {
+	// A wait's round gone round without being kept (riscjit.inc, Probe) reads nothing but the chip's own
+	// RAM: how long a read over the bus takes depends on what else is on it, so no two rounds need be alike.
+	if (UNLIKELY(RISC_NAME(Noting))) {
 		RISC_NAME(Outside) = 1;
 		return 0;
 	}
@@ -979,18 +981,27 @@ void RISC_NAME(Run)(u64 until) {
 	RISC_NAME(WaitTurn)(until);
 	RISC_NAME(HeadsOn) = RISC_NAME(HeadCount) && !RISC_NAME(WaitPassed);
 #endif
-	while (CHIP.clock < until) {
+	bool on = false;
+	while (CHIP.clock < until || on) {
 		if (!RISC_NAME(Running)()) {
 			CHIP.clock = until;
 			break;
 		}
-		RISC_NAME(TakeInterrupt)();
+		if (!on) {
+			RISC_NAME(TakeInterrupt)();
+		}
 #if RISC_HAS_JIT
+		RISC_NAME(CodeStored) = false;
 		// Compiled code doesn't look for interrupts between its instructions, so it isn't run while one
 		// is only waiting for the instruction after a multiply to be over.
 		if (!CHIP.single && !CHIP.fw && !(CHIP.mac && CHIP.latch) && RISC_NAME(JitRun)(until)) {
+			on = RISC_NAME(CodeStored);
+			if (UNLIKELY(on)) {
+				on = RISC_MODE == MODE_FAST && CHIP.pc == RISC_NAME(CodeStoredBy);
+			}
 			continue;
 		}
+		on = false;
 #endif
 		// A single step is used up by the instruction it let run, not by one that asked for it.
 		bool const stepped = CHIP.single;

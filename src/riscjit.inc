@@ -74,6 +74,7 @@ struct RISC_NAME(JitDormant) {
 	u32 source;  // where its words are in DormantWords
 	u16 words;   // how many, from its first instruction on
 	bool idle, head;
+	u32 jumpTo, jumpAt;  // the loop its jump back makes, for Spans, or 0
 };
 static struct RISC_NAME(JitDormant) RISC_NAME(Dormant)[JIT_DORMANT];
 static u16 RISC_NAME(DormantWords)[JIT_DORMANT_WORDS];
@@ -126,6 +127,7 @@ static void RISC_NAME(JitFlush)(void) {
 }
 
 static bool RISC_NAME(IsHead)(u32 pc);
+static void RISC_NAME(SpanAdd)(u32 head, u32 end);
 
 // A dormant block made from what the RAM holds at start now, revived as b (one compiled with the head's
 // check only while start is a head, and one without only while it isn't).
@@ -150,6 +152,10 @@ static bool RISC_NAME(JitRevive)(u32 start, struct RISC_NAME(JitBlock)* b) {
 			b->idle = d->idle;
 			b->head = d->head;
 			RISC_NAME(Go)[at] = d->idle ? NULL : d->code;
+			// Its loop known again, if it was forgotten since (WaitsForget).
+			if (d->jumpAt) {
+				RISC_NAME(SpanAdd)(d->jumpTo, d->jumpAt);
+			}
 			return true;
 		}
 	}
@@ -157,7 +163,7 @@ static bool RISC_NAME(JitRevive)(u32 start, struct RISC_NAME(JitBlock)* b) {
 }
 
 // Sets aside the block just compiled at start from the words up to reach.
-static void RISC_NAME(JitSetAside)(u32 start, u32 reach, const struct RISC_NAME(JitBlock)* b) {
+static void RISC_NAME(JitSetAside)(u32 start, u32 reach, const struct RISC_NAME(JitBlock)* b, u32 jumpTo, u32 jumpAt) {
 	u32 const at = (start - RISC_RAM_BASE) >> 1, words = (reach - start) >> 1;
 	u32 versions = 0;
 	for (u32 k = RISC_NAME(DormantAt)[at]; k; k = RISC_NAME(Dormant)[k - 1].next) {
@@ -172,7 +178,7 @@ static void RISC_NAME(JitSetAside)(u32 start, u32 reach, const struct RISC_NAME(
 		return;
 	}
 	struct RISC_NAME(JitDormant)* d = &RISC_NAME(Dormant)[RISC_NAME(DormantCount)++];
-	*d = (struct RISC_NAME(JitDormant)) { b->code, RISC_NAME(DormantAt)[at], RISC_NAME(DormantWordCount), (u16) words, b->idle, b->head };
+	*d = (struct RISC_NAME(JitDormant)) { b->code, RISC_NAME(DormantAt)[at], RISC_NAME(DormantWordCount), (u16) words, b->idle, b->head, jumpTo, jumpAt };
 	for (u32 w = 0; w < words; w++) {
 		RISC_NAME(DormantWords)[RISC_NAME(DormantWordCount)++] = (u16) RISC_NAME(Fetch)(start + 2 * w);
 	}
@@ -760,7 +766,7 @@ static void RISC_NAME(JitInstruction)(JX* x, u32 op, u32 address, u32 imm, u32 w
 // ---- Waits
 //
 // In Fast a wait is passed over exactly: compiled code that stores nothing, going round from a place
-// back to it with every register, flag and latch as it was, having read only RAM, goes round the same
+// back to it with every register, flag and latch as it was, having read only its RAM, goes round the same
 // way until something outside changes, and nothing outside changes while Run is going (no other part
 // runs, and no event is taken, until it returns). So the clock is moved on by whole rounds, the last
 // of them run as usual, and everything is as running them all leaves it.
@@ -1029,7 +1035,7 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 		a64_patch(x.exits[i], RISC_NAME(JitExitCode));
 	}
 	if (e->full) {
-		// Out of room: everything is dropped, and the interpreter does this stretch this time.
+		// Out of room: everything is dropped, and this block compiled again (JitRun).
 		RISC_NAME(JitFull) = true;
 		RISC_NAME(JitDirty) = true;
 		return false;
@@ -1038,8 +1044,11 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 	RISC_NAME(JitNext) = e->p;
 	b->code = (const void*) entry;
 	RISC_NAME(Go)[(start - RISC_RAM_BASE) >> 1] = b->idle ? NULL : b->code;
-	RISC_NAME(JitSetAside)(start, reach, b);
-	if (jumpAt && jumpTo <= start && jumpAt - jumpTo <= SPAN_BYTES && !b->idle) {
+	if (!(jumpAt && jumpTo <= start && jumpAt - jumpTo <= SPAN_BYTES && !b->idle)) {
+		jumpTo = jumpAt = 0;
+	}
+	RISC_NAME(JitSetAside)(start, reach, b, jumpTo, jumpAt);
+	if (jumpAt) {
 		RISC_NAME(SpanAdd)(jumpTo, jumpAt);
 	}
 	return true;
@@ -1055,6 +1064,7 @@ static u64 RISC_NAME(WaitRound);       // the wait kept, or 0
 static bool RISC_NAME(WaitPassed);     // it was gone on with in this turn
 static u32 RISC_NAME(WaitTouched);     // Touched when the last turn ended
 static struct Risc RISC_NAME(Seen);     // the processor where a probe began
+static u64 RISC_NAME(WaitLate);        // how much longer the probe's round took than those after it
 
 // A turn begun: the wait kept gone on with, if nothing it depends on has changed.
 static void RISC_NAME(WaitTurn)(u64 until) {
@@ -1098,12 +1108,10 @@ static inline bool RISC_NAME(Takeable)(void) {
 // Goes round from a head in the interpreter, noting what it reads, until it comes back there as it
 // was, then puts the processor back as it found it: nothing it did is kept, so where the turn ends is
 // where compiled code would end it. It stops before anything that stores or would let an interrupt be
-// taken, and at a load from outside the RAM, which is not made (see LoadOut). The round's ticks if it
-// came back (NoteFailed says whether what it read was all noted), else 0. The RAM's open row and the end
-// of a blit its reads went in between (jagRamTurn) are put back as well.
+// taken, and at a load from outside the chip's RAM, which is not made (see LoadOut). The round's ticks
+// if it came back (NoteFailed says whether what it read was all noted), else 0.
 static NOINLINE u64 RISC_NAME(Probe)(void) {
-	u32 const at = CHIP.pc, exit = RISC_NAME(Exit), row = jag.dramRow;
-	u64 const blitEnd = jag.blit.busyUntil, cpuClock = jag.cpu.clock;
+	u32 const at = CHIP.pc, exit = RISC_NAME(Exit);
 	bool back = false;
 	memcpy(&RISC_NAME(Seen), &CHIP, sizeof(CHIP));
 	RISC_NAME(WaitReads) = 0;
@@ -1133,25 +1141,24 @@ static NOINLINE u64 RISC_NAME(Probe)(void) {
 	u64 const round = back ? CHIP.clock - RISC_NAME(Seen).clock - RISC_NAME(Stall)(RISC_NAME(Seen).pend, first) +
 								 RISC_NAME(Stall)(CHIP.pend, first)
 						   : 0;
+	u64 const took = CHIP.clock - RISC_NAME(Seen).clock;
+	RISC_NAME(WaitLate) = back && took > round ? took - round : 0;
 	memcpy(&CHIP, &RISC_NAME(Seen), sizeof(CHIP));
 	RISC_NAME(Exit) = exit;
-	jag.dramRow = row;
-	jag.cpu.clock = cpuClock;
-	if (jag.blit.busyUntil != blitEnd) {
-		jag.blit.busyUntil = blitEnd;
-		jagSchedule(EV_BLIT, blitEnd);
-	}
 	return round;
 }
 
 // The wait just found, with its reads in WaitRead if noted, passed over: the clock moved on by the
-// rounds that end before until, if there is a whole one to spare. true: it moved.
+// rounds that end before until, if there is a whole one to spare. true: it moved. The first round may
+// wait longer on the pipeline than the rest, and every end after it is later by that (WaitLate): one
+// that is then at until ends the turn, so the clock isn't moved to where it would be gone past.
 static bool RISC_NAME(WaitSkip)(u64 round, bool noted, u64 until) {
 	u64 const from = CHIP.clock;
-	if (from + 2 * round >= until) {
+	u64 const late = RISC_NAME(WaitLate);
+	if (from + late + 2 * round >= until) {
 		return false;
 	}
-	CHIP.clock = from + (until - 1 - from) / round * round;
+	CHIP.clock = from + (until - 1 - from - late) / round * round;
 	if (noted) {
 		RISC_NAME(WaitRound) = round;
 		RISC_NAME(WaitPassed) = true;
@@ -1296,7 +1303,8 @@ static bool RISC_NAME(JitRun)(u64 until) {
 	struct RISC_NAME(JitBlock)* b = &RISC_NAME(Blocks)[(CHIP.pc - RISC_RAM_BASE) >> 1];
 	if (!b->code && !RISC_NAME(JitRevive)(CHIP.pc, b) && !RISC_NAME(JitCompile)(CHIP.pc, b)) {
 		RISC_NAME(LinkFrom) = NULL;
-		return false;
+		// Out of room: from the start of the buffer, now, and not an instruction later.
+		return RISC_NAME(JitFull) && RISC_NAME(JitRun)(until);
 	}
 	// The exit that came here linked to this block (a jump to itself: to the run loop, so it doesn't ask
 	// again).
@@ -1309,6 +1317,10 @@ static bool RISC_NAME(JitRun)(u64 until) {
 		RISC_NAME(LinkFrom) = NULL;
 	}
 	if (b->idle) {
+		// Gone on to past the turn's end (CodeStored): once round is all that is left of it.
+		if (CHIP.clock >= until) {
+			return false;
+		}
 		CHIP.mac = 0;
 		CHIP.clock = until;
 		return true;
@@ -1318,8 +1330,10 @@ static bool RISC_NAME(JitRun)(u64 until) {
 		if (RISC_NAME(JitLook)(until)) {
 			return true;
 		}
+		// No longer a head: its block compiled without the check, and run from here. An instruction by the
+		// interpreter first would put the blocks after it, and so the turn's end, elsewhere.
 		if (!b->code) {
-			return false;
+			return RISC_NAME(JitRun)(until);
 		}
 	}
 	RISC_NAME(Exit) = 0;
