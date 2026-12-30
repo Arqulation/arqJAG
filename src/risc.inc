@@ -1027,8 +1027,9 @@ void RISC_NAME(Run)(u64 until) {
 #if RISC_HAS_JIT
 		RISC_NAME(CodeStored) = false;
 		// Compiled code doesn't look for interrupts between its instructions, so it isn't run while one
-		// is only waiting for the instruction after a multiply to be over.
-		if (!CHIP.single && !CHIP.fw && !(CHIP.mac && CHIP.latch) && RISC_NAME(JitRun)(until)) {
+		// is only waiting for the instruction after a multiply to be over. (An interrupt whose stack is
+		// CTRL can have stopped it.)
+		if (CHIP.go && !CHIP.single && !CHIP.fw && !(CHIP.mac && CHIP.latch) && RISC_NAME(JitRun)(until)) {
 			on = RISC_NAME(CodeStored);
 			if (UNLIKELY(on)) {
 				on = RISC_MODE == MODE_FAST && CHIP.pc == RISC_NAME(CodeStoredBy);
@@ -1037,7 +1038,6 @@ void RISC_NAME(Run)(u64 until) {
 		}
 		on = false;
 #endif
-		// (An interrupt whose stack is CTRL can have stopped it.)
 		if (RISC_NAME(PlainOn)() && CHIP.go && !CHIP.single && !CHIP.fw && !(CHIP.mac && CHIP.latch) && RISC_NAME(InRam)(CHIP.pc) &&
 			RISC_NAME(PlainRun)(until)) {
 			continue;

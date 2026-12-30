@@ -84,7 +84,7 @@ static void setUp(const struct Chip* c) {
 	}
 	// Somewhere for interrupts to put the PC.
 	r->r[31] = c->base + c->size - 0x100;
-	if (plain && !(rnd() % 8)) {
+	if (!(rnd() % 8)) {
 		// Now and then its own registers: a store there can stop it.
 		r->r[31] = (c->base & 0xfff000) - 0xf00 + (rnd() & 0x1c) + 4;
 	}
