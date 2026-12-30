@@ -375,13 +375,13 @@ static inline void RISC_NAME(PlainStore)(const struct RISC_NAME(Now)* s, const s
 
 #define PLAIN_ZN(v) (s->z = (v) == 0, s->n = (v) >> 31)
 
-// An instruction other than a jump, as Exec does it. true: it has asked for the run loop, and the
+// An instruction other than a jump, of the kind given (w's), as Exec does it. true: it has asked for the run loop, and the
 // processor is as the instruction left it.
-static inline ALWAYS_INLINE bool RISC_NAME(PlainDo)(const struct RISC_NAME(Word)* w, u32* r, struct RISC_NAME(Now)* s) {
+static inline ALWAYS_INLINE bool RISC_NAME(PlainDo)(const struct RISC_NAME(Word)* w, u32 kind, u32* r, struct RISC_NAME(Now)* s) {
 	u32 const n = w->n, m = w->m, number = w->number;
 	u32 d = r[n], v, res, a, size;
 	s->clock += RISC_T_WRITE;
-	switch (w->kind) {
+	switch (kind) {
 	case 0:  // ADD
 		res = d + r[m];
 		s->c = res < d;
@@ -479,7 +479,7 @@ static inline ALWAYS_INLINE bool RISC_NAME(PlainDo)(const struct RISC_NAME(Word)
 		break;
 	case 28:    // ROR
 	case 29: {  // RORQ
-		u32 const count = (w->kind == 28 ? r[m] : number) & 31;
+		u32 const count = (kind == 28 ? r[m] : number) & 31;
 		res = d >> count | d << (-count & 31);
 		s->c = d >> 31;
 		break;
@@ -610,8 +610,37 @@ static bool RISC_NAME(PlainRun)(u64 until) {
 	const struct RISC_NAME(Word)* last = w;  // the instruction done last
 	struct RISC_NAME(Now) now = { CHIP.fz & 1, CHIP.fc & 1, CHIP.fn & 1, CHIP.clock + RISC_NAME(WordStall)(CHIP.pend, w) };
 	u32 pc;
+	// Each kind of instruction has the loop's end and the way on to the next one's kind to itself, which
+	// is what makes this faster than one switch: PlainDo is compiled into it for that kind alone.
+#define PLAIN_KINDS(X) \
+	X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) X(16) X(17) X(18) X(19) X(20) X(21) \
+	X(22) X(23) X(24) X(25) X(26) X(27) X(28) X(29) X(30) X(31) X(32) X(33) X(34) X(35) X(36) X(37) X(38) X(39) X(40) X(41) \
+	X(42) X(43) X(44) X(45) X(46) X(47) X(48) X(49) X(50) X(51) X(54) X(55) X(56) X(57) X(58) X(59) X(60) X(61) X(62) X(63)
+#define PLAIN_PLACE(k) [k] = &&kind##k,
+	static const void* const places[] = {
+		PLAIN_KINDS(PLAIN_PLACE)
+		[WORD_JUMP] = &&other, [WORD_JR] = &&other, [WORD_NEW] = &&other, [WORD_STEP] = &&other,
+	};
+#undef PLAIN_PLACE
+#define PLAIN_KIND(k) \
+	kind##k: \
+		if (RISC_NAME(PlainDo)(w, k, r, &now)) { \
+			goto asked; \
+		} \
+		last = w; \
+		w += k == 38 ? 3 : 1; \
+		if (now.clock >= until) { \
+			goto over; \
+		} \
+		now.clock += last->stall; \
+		goto *places[w->kind];
 	for (;;) {
-		if (w->kind >= WORD_JUMP) {
+		goto *places[w->kind];
+		PLAIN_KINDS(PLAIN_KIND)
+#undef PLAIN_KIND
+#undef PLAIN_KINDS
+	other:
+		{
 			if (w->kind == WORD_NEW) {
 				RISC_NAME(WordLearn)(w);
 				continue;
@@ -642,7 +671,7 @@ static bool RISC_NAME(PlainRun)(u64 until) {
 				u32 const more = w->kind == WORD_JR ? RISC_T_JR : RISC_T_JUMP;
 				now.clock += RISC_T_PLAIN + w->stall;
 				last = slot;
-				bool const asked = RISC_NAME(PlainDo)(slot, r, &now);
+				bool const asked = RISC_NAME(PlainDo)(slot, slot->kind, r, &now);
 				now.clock += more;
 				if (asked) {
 					// Flags the instruction after the jump stored are in force from its target on.
@@ -678,21 +707,22 @@ static bool RISC_NAME(PlainRun)(u64 until) {
 				continue;
 			}
 			now.clock += RISC_T_PLAIN;
-		} else if (RISC_NAME(PlainDo)(w, r, &now)) {
-			CHIP.pend = w->pend;
-			CHIP.mac = RISC_NAME(WordMac)(w);
-			if (CHIP.fw == 1) {
-				CHIP.fw = 2;
-			}
-			return true;
 		}
-		last = w;
-		w += w->length;
+		last = w++;
 		if (now.clock >= until) {
+		over:
 			pc = RISC_RAM_BASE + 2 * (u32) (w - RISC_NAME(Words));
 			break;
 		}
 		now.clock += last->stall;
+		continue;
+	asked:
+		CHIP.pend = w->pend;
+		CHIP.mac = RISC_NAME(WordMac)(w);
+		if (CHIP.fw == 1) {
+			CHIP.fw = 2;
+		}
+		return true;
 	}
 	CHIP.fz = now.z;
 	CHIP.fc = now.c;
