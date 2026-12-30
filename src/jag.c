@@ -736,6 +736,13 @@ void jagPower(bool pal, int mode) {
 // ---- States: a header, then the machine as it stands.
 
 static const char stateMagic[8] = { 'a', 'r', 'q', 'J', 'A', 'G', 0, 2 };
+// A state is the whole of jag, so a change to its size refuses every state saved before it. A new field goes
+// in a hole, where older states have zero. (A 32-bit x86 lays it out its own way.)
+struct AlignOf {
+	u8 before;
+	u64 it;
+};
+_Static_assert(offsetof(struct AlignOf, it) != 8 || sizeof(jag) == 2268064, "the size of save states changed: older ones won't load");
 
 size_t jagStateSize(void) {
 	return sizeof(stateMagic) + sizeof(u32) + sizeof(jag);
