@@ -446,6 +446,15 @@ extern struct HiRec* hiRec;
 // Each 4 KB of the RAM: whether a pixel in it has had a record since the record began.
 enum { HI_PAGE_BITS = 12 };
 extern u8 hiPages[JAG_RAM_SIZE >> HI_PAGE_BITS];
+// The pages whose records are kept (hiKeepPage) before the next write to them, so that loading the state
+// last saved or loaded puts them back.
+extern u8 hiUnkept[JAG_RAM_SIZE >> HI_PAGE_BITS];
+void hiKeepPage(u32 page);
+static inline void hiRecKeep(u32 a) {
+	if (UNLIKELY(hiUnkept[a >> HI_PAGE_BITS])) {
+		hiKeepPage(a >> HI_PAGE_BITS);
+	}
+}
 void hiClear(void);
 // blitter.c: a pixel's other three quarters, q[1] to q[3], from its place (u, v) in source tex and the steps to its
 // right (hu, hv) and lower (wu, wv) neighbours' places, half way along each step taken; q[0] is the

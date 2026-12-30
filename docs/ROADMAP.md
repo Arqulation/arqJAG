@@ -238,7 +238,8 @@ replays and the link cable are unaffected and it can be turned on and off at any
   drawn smaller in about 15 more; the discs' first minute is their own video. Made: the Resolution
   option (`jagrun -2`, README). Left: a texture the graphics processor draws itself is shown as the
   console's, enlarged; a pixel the 68000 or a RISC processor overwrote with the value it had keeps
-  its record; a texture kept as a strip is sharpened one way only; the 2x picture's cost on the
+  its record; after a rewind or an older state is loaded, a texture is the console's until it is drawn
+  again (run-ahead keeps its record); a texture kept as a strip is sharpened one way only; the 2x picture's cost on the
   slower handhelds (its textured surfaces are sampled once the field is done, on up to four threads,
   the CPU Threads option, which on an RG353M takes two test scenes from 17 to 31 and from 53 to 65
   frames a second, so the slowest are still below full speed there; sampling them on the GPU gave the

@@ -27,6 +27,10 @@ bool jagHiRes;
 struct HiRec* hiRec;
 static struct HiRec* hiRecStore;
 u8 hiPages[JAG_RAM_SIZE >> HI_PAGE_BITS];
+u8 hiUnkept[JAG_RAM_SIZE >> HI_PAGE_BITS];
+static struct HiRec* hiKept;
+static bool hiMarked;
+static u64 hiMarkNow, hiMarkBus;
 i16 jagAudio[JAG_AUDIO_MAX * 2];
 u32 jagAudioCount;
 u8 jagPort[2];
@@ -345,7 +349,47 @@ void hiClear(void) {
 		memset(hiRecStore, 0, JAG_RAM_SIZE * sizeof(struct HiRec));
 	}
 	memset(hiPages, 0, sizeof(hiPages));
+	memset(hiUnkept, 0, sizeof(hiUnkept));
+	hiMarked = false;
 	blitHiForget();
+}
+
+// The record isn't in a state, but run-ahead loads the state it has just saved every frame, and what the
+// frame run ahead drew over would then have lost its record. So from each save or load on, a page of
+// records is kept before its first write, and loading that same state again puts those pages back. Any
+// other state leaves the record as it is: a pixel whose value differs has none until it is drawn again.
+static void hiMark(void) {
+	if (!hiRec) {
+		return;
+	}
+	if (!hiKept) {
+		hiKept = calloc(JAG_RAM_SIZE, sizeof(struct HiRec));
+		if (!hiKept) {
+			return;
+		}
+	}
+	memset(hiUnkept, 1, sizeof(hiUnkept));
+	hiMarked = true;
+	hiMarkNow = jag.now;
+	hiMarkBus = jag.cpu.busCount;
+}
+
+void hiKeepPage(u32 page) {
+	u32 const first = page << HI_PAGE_BITS;
+	memcpy(&hiKept[first], &hiRec[first], sizeof(struct HiRec) << HI_PAGE_BITS);
+	hiUnkept[page] = 0;
+}
+
+static void hiLoaded(void) {
+	if (hiRec && hiMarked && hiMarkNow == jag.now && hiMarkBus == jag.cpu.busCount) {
+		for (u32 page = 0; page < JAG_RAM_SIZE >> HI_PAGE_BITS; page++) {
+			if (!hiUnkept[page]) {
+				u32 const first = page << HI_PAGE_BITS;
+				memcpy(&hiRec[first], &hiKept[first], sizeof(struct HiRec) << HI_PAGE_BITS);
+			}
+		}
+	}
+	hiMark();
 }
 
 // Its memory is taken the first time it is turned on and kept. Turned on again, it starts from no
@@ -709,6 +753,7 @@ void jagStateSave(void* to) {
 	memcpy(p, stateMagic, sizeof(stateMagic));
 	memcpy(p + sizeof(stateMagic), &size, sizeof(size));
 	memcpy(p + sizeof(stateMagic) + sizeof(size), &jag, sizeof(jag));
+	hiMark();
 }
 
 bool jagStateLoad(const void* from, size_t size) {
@@ -773,5 +818,6 @@ bool jagStateLoad(const void* from, size_t size) {
 	gpuFlush();
 	dspFlush();
 	tomLoaded();
+	hiLoaded();
 	return true;
 }

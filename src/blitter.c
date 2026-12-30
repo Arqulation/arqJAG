@@ -360,6 +360,7 @@ static inline void hiNote(u32 a, u32 depth, u32 w, u32 tex, const struct Gen* a1
 	if ((depth != 3 && depth != 4) || a >= JAG_RAM_SIZE) {
 		return;
 	}
+	hiRecKeep(a);
 	struct HiRec* r = &hiRec[a];
 	r->tex = (u16) tex;
 	if (tex) {
@@ -375,6 +376,7 @@ static inline void hiNote(u32 a, u32 depth, u32 w, u32 tex, const struct Gen* a1
 // are forgotten.
 static void hiRow(bool copy, u32 dp, u32 dbit, u32 sp, u32 sbit, u32 n, u32 bpp, u32 dskip, u32 sskip) {
 	for (u32 k = 0; k < n; k++) {
+		hiRecKeep(dp + (dbit >> 3));
 		struct HiRec* const d = &hiRec[dp + (dbit >> 3)];
 		if (copy) {
 			*d = hiRec[sp + (sbit >> 3)];
@@ -548,7 +550,7 @@ static inline ALWAYS_INLINE void blitAs(int who, u32 const cmd) {
 		first = false;
 		if (plain && count >= plainFrom) {
 			u32 const n = count < budget ? count : (u32) budget;
-			u32 dbit, sbit = 0;
+			u32 dbit = 0, sbit = 0;
 			i32 const to = genRow(dst, n, &dbit), from = copy ? genRow(src, n, &sbit) : 0;
 			if (to >= 0 && from >= 0) {
 				u32 dp = (u32) to, sp = (u32) from;
