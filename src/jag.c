@@ -679,9 +679,9 @@ void jagPower(bool pal, int mode) {
 		bootVideo();
 		jag.tom.reg[T_VMODE] = 0x06c1;
 		jag.tom.opOff = 1;
-		// Sound on (JOYSTICK bit 8): some programs never write the register, and no document gives
-		// the bit at power-on.
-		jag.jerry.joyOut = 0x0100;
+		// JOYSTICK: sound on (bit 8), which some programs leave to the boot ROM. A cartridge finds the
+		// register as the boot ROM's last look at the pads left it.
+		jag.jerry.joyOut = program ? 0x0100 : 0x8107;
 	}
 	tomPower();
 	jerryPower();

@@ -283,12 +283,13 @@ with Jerry's timer, which runs here as it is (56).
     first's, as Atari's hardware notes have it ("a mirror image of the codes for port 1").
 24. **Starting without the boot ROM.** The machine is left as the boot ROM, run here, leaves it
     when it starts a cartridge: supervisor mode with the stack at 4000, VMODE 06C1, MEMCON1 1861
-    with the cartridge's width bits, MEMCON2 35CC, and the video registers it sets for NTSC or
-    PAL. Guesses: the object processor is off until the program gives it a list (the boot ROM
-    leaves its own list showing), RAM is zero, a program loaded into RAM gets the stack at
-    200000, and sound is on (JOYSTICK bit 8 set): Atari's manual says software mutes by clearing
-    the bit, but not what it holds at power-on, and a program that never writes the register would
-    otherwise be silent (`jagPower`, `src/jag.c`; `tests/boot.c`).
+    with the cartridge's width bits, MEMCON2 35CC, the video registers it sets for NTSC or
+    PAL, and JOYSTICK 8107: sound on (bit 8), and the last row of its look at the pads. That was
+    read as the 68000 fetched the first instruction of four cartridges, NTSC and PAL. Guesses: the
+    object processor is off until the program gives it a list (the boot ROM leaves its own list
+    showing), RAM is zero, and a program loaded into RAM gets the stack at 200000 and sound on
+    (JOYSTICK 0100), as one that never writes the register would otherwise be silent (`jagPower`,
+    `src/jag.c`; `tests/boot.c`).
 25. **A cartridge image without its first 2000 bytes** (some are kept that way: the boot ROM's
     check data and the header are missing, and the file is that much short of a power of two) is
     loaded with its code at 802000 behind a header made for it (`jagLoad`, `src/jag.c`).
