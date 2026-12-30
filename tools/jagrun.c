@@ -30,6 +30,8 @@
 //     -M addr[:n]    print n longs (4) of main RAM from addr (hex) at the end
 //     -i mask        interpret, never compile, the graphics processor (1), the sound processor (2) or
 //                    both (3): what compiled code changes, if anything
+//     -I mask        the same, but by the interpreter's faster loop (riscplain.inc), as on a host with
+//                    no memory for compiled code
 //     -e file        the cartridge's EEPROM, read before and written after
 //     -E bits        its address bits (6, 8 or 10; 0 chooses by the program), and print what it was
 //     -L in:out[:n]  a link cable to another jagrun, through two named pipes (this one's out is the
@@ -256,6 +258,10 @@ int main(int argc, char** argv) {
 			int const mask = atoi(argv[++i]);
 			gpuInterpret(mask & 1);
 			dspInterpret(mask & 2);
+		} else if (!strcmp(argv[i], "-I") && i + 1 < argc) {
+			int const mask = atoi(argv[++i]);
+			gpuPlain(mask & 1);
+			dspPlain(mask & 2);
 		} else if (!strcmp(argv[i], "-2")) {
 			hires = true;
 		} else if (!strcmp(argv[i], "-l") && i + 1 < argc) {
@@ -316,7 +322,7 @@ int main(int argc, char** argv) {
 		}
 	}
 	if (!program) {
-		fprintf(stderr, "usage: jagrun [-f frames] [-m exact|balanced|fast] [-p] [-2] [-b bios] [-s n] [-o dir] [-a file] [-k frame:pad[:slot[:last]]] [-T mask] [-R mask] [-w from:last:turn[:port]] [-t] [-A] [-M addr[:n]] [-i mask] [-l] [-r file] [-e file] [-E bits] [-L in:out[:n]] program\n");
+		fprintf(stderr, "usage: jagrun [-f frames] [-m exact|balanced|fast] [-p] [-2] [-b bios] [-s n] [-o dir] [-a file] [-k frame:pad[:slot[:last]]] [-T mask] [-R mask] [-w from:last:turn[:port]] [-t] [-A] [-M addr[:n]] [-i mask] [-I mask] [-l] [-r file] [-e file] [-E bits] [-L in:out[:n]] program\n");
 		return 2;
 	}
 	size_t size, biosSize = 0;

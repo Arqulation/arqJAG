@@ -192,6 +192,19 @@ work.
   it, was slower (it was rarely the same wait), and so was going round twice to let the loop settle
   first. Compiled code is not used while an interrupt waits on a multiply-and-accumulate run or while
   single stepping.
+- **Without the recompiler** (a host that gives no memory for code: iOS and tvOS, a console's
+  sandbox) the RISC processors ran an instruction at a time, most of the work. They now go through a
+  loop of their own (`src/riscplain.inc`): each instruction in the local RAM is worked out once and
+  kept until the RAM under it is written, the flags and the clock stay in the host's registers while
+  it runs, and a wait is passed over by whole rounds. A wait here is told from the instructions, so
+  that it is exact in every mode: a loop that stores nothing, reads nothing outside the local RAM
+  but the blitter's status, and whose every round can be told from its instructions to do the same
+  as the one before; the rounds that lead up to that are gone round an instruction at a time. In
+  Fast ten cartridges came out 1.8 to 4.5 times as fast on a Mac, 2.6 on average, drawing included,
+  and 1.7 to 3.6 times on 64-bit ARM Linux, 2.4 on average; the recompiler is still about 1.3 times
+  as fast as this. Every turn ends at the instruction the interpreter would end it at, so no picture
+  or sound changes. Waits on the main RAM are gone round: what a load there costs, and costs the
+  others, depends on when it comes.
 - **Blitter fast paths.** A fill with the pattern or the source data, and a copy with nothing to
   test (shaded or not), go along a row in a loop of their own (written whole where every phrase is
   alike). Lines sampled by A1's increment into A2 (compared, clipped or shaded or not) have a loop of

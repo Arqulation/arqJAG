@@ -114,8 +114,6 @@ static u32 RISC_NAME(Touched);
 
 #if defined(RISC_JIT) && (defined(__aarch64__) || defined(__x86_64__))
 #define RISC_HAS_JIT 1
-// Which longs of the RAM compiled code was made from: a write to one drops all the code.
-static u8 RISC_NAME(Code)[RISC_RAM_SIZE >> 2];
 // Exit was set only by a store over code, so compiled code leaves in the middle of a block for it. Which
 // longs are marked depends on what has been compiled so far, so Fast goes on from there to where the
 // block would have ended, taking no interrupt and not ending the turn on the way (Run).
@@ -125,12 +123,23 @@ static bool RISC_NAME(JitDirty);
 #else
 #define RISC_HAS_JIT 0
 #endif
+// Which longs of the RAM compiled code was made from, or an instruction or a loop worked out from
+// (riscplain.inc): a write to one drops all the compiled code, or what was worked out from it.
+enum { CODE_JIT = 1, CODE_PLAIN = 2 };
+static u8 RISC_NAME(Code)[RISC_RAM_SIZE >> 2];
+static void RISC_NAME(PlainForget)(u32 i);
+// For tests: an instruction at a time whatever else could be done (Interpret), or the interpreter's
+// faster loop even where the recompiler could run (Plain).
+static bool RISC_NAME(Interpreted), RISC_NAME(PlainAsked);
 // Set by a store that the code running can't go on past as if nothing happened: its own flags or
 // control register written, or code it was compiled from.
 static u32 RISC_NAME(Exit);
 // Set by a load from anywhere but RAM (the main RAM or the chip's own): what it reads may change with
 // time or be changed by the reading.
 static u32 RISC_NAME(Outside);
+// The same for the main RAM too, and apart from the rest, whether the blitter is done (riscplain.inc).
+enum { STRAYED_FAR = 1, STRAYED_BLITTER = 2 };
+static u32 RISC_NAME(Strayed);
 #if RISC_HAS_JIT
 // While a wait's round is run by the interpreter to be noted (riscjit.inc, Probe): every place in
 // RAM it loads from, with the size and what it held. A load from anywhere else, a matrix multiply
@@ -225,14 +234,19 @@ u32 RISC_NAME(RamRead)(u32 a) {
 void RISC_NAME(RamWrite)(u32 a, u32 v) {
 	u32 const i = RAM_INDEX(a);
 	RISC_RAM[i] = v;
-#if RISC_HAS_JIT
 	if (UNLIKELY(RISC_NAME(Code)[i])) {
-		RISC_NAME(JitDirty) = true;
-		RISC_NAME(CodeStored) = !RISC_NAME(Exit);
-		RISC_NAME(CodeStoredBy) = CHIP.pc;
+#if RISC_HAS_JIT
+		if (RISC_NAME(Code)[i] & CODE_JIT) {
+			RISC_NAME(JitDirty) = true;
+			RISC_NAME(CodeStored) = !RISC_NAME(Exit);
+			RISC_NAME(CodeStoredBy) = CHIP.pc;
+		}
+#endif
+		if (RISC_NAME(Code)[i] & CODE_PLAIN) {
+			RISC_NAME(PlainForget)(i);
+		}
 		RISC_NAME(Exit) = 1;
 	}
-#endif
 }
 
 // The RAM from the bus outside, which is sixteen bits wide: the manual has every transfer made as a
@@ -335,6 +349,7 @@ static inline u32 RISC_NAME(OpWait)(u32 a) {
 
 static NOINLINE u32 RISC_NAME(LoadOut)(u32 a, u32 size) {
 	a &= 0xffffff;
+	RISC_NAME(Strayed) |= !RISC_DSP && (a & ~0x8003u) == 0xf02238 ? STRAYED_BLITTER : STRAYED_FAR;
 #if RISC_HAS_JIT
 	// A wait's round gone round without being kept (riscjit.inc, Probe) reads nothing but the chip's own
 	// RAM: how long a read over the bus takes depends on what else is on it, so no two rounds need be alike.
@@ -904,6 +919,26 @@ void RISC_NAME(Exec)(u32 op) {
 	}
 }
 
+// A jump taken, with the PC past it: the instruction after it done, and then the jump made.
+static inline void RISC_NAME(Taken)(u32 op) {
+	u32 const code = op >> 10;
+	u32 const target = code == 52 ? REG(op >> 5 & 31) & ~1u : CHIP.pc + (u32) (((i32) (op << 22) >> 27) * 2);
+	// Flags stored by the instruction before are in force from the delay slot on, and flags
+	// stored in the delay slot from the jump's target on.
+	if (CHIP.fw == 2) {
+		RISC_NAME(Commit)();
+	}
+	u32 const slot = RISC_NAME(Fetch)(CHIP.pc);
+	CHIP.pc += 2;
+	RISC_NAME(Issue)(slot);
+	RISC_NAME(Exec)(slot);
+	if (CHIP.fw) {
+		RISC_NAME(Commit)();
+	}
+	CHIP.pc = target;
+	CHIP.clock += code == 52 ? RISC_T_JUMP : RISC_T_JR;
+}
+
 // One instruction: a jump goes with the instruction after it, which is done before the jump is made.
 static void RISC_NAME(Step)(void) {
 	u32 const op = RISC_NAME(Fetch)(CHIP.pc), code = op >> 10;
@@ -913,21 +948,7 @@ static void RISC_NAME(Step)(void) {
 		CHIP.mac = 0;
 		CHIP.clock += RISC_T_PLAIN;
 		if (RISC_NAME(Condition)(op & 31)) {
-			u32 const target = code == 52 ? REG(op >> 5 & 31) & ~1u : CHIP.pc + (u32) (((i32) (op << 22) >> 27) * 2);
-			// Flags stored by the instruction before are in force from the delay slot on, and flags
-			// stored in the delay slot from the jump's target on.
-			if (CHIP.fw == 2) {
-				RISC_NAME(Commit)();
-			}
-			u32 const slot = RISC_NAME(Fetch)(CHIP.pc);
-			CHIP.pc += 2;
-			RISC_NAME(Issue)(slot);
-			RISC_NAME(Exec)(slot);
-			if (CHIP.fw) {
-				RISC_NAME(Commit)();
-			}
-			CHIP.pc = target;
-			CHIP.clock += code == 52 ? RISC_T_JUMP : RISC_T_JR;
+			RISC_NAME(Taken)(op);
 			return;
 		}
 	} else {
@@ -974,6 +995,16 @@ static inline bool RISC_NAME(Running)(void) {
 #if RISC_HAS_JIT
 #include "riscjit.inc"
 #endif
+#include "riscplain.inc"
+
+// Whether the interpreter's faster loop runs it (riscplain.inc): where the recompiler can't.
+static inline bool RISC_NAME(PlainOn)(void) {
+#if RISC_HAS_JIT
+	return (RISC_NAME(JitOff) || RISC_NAME(PlainAsked)) && !RISC_NAME(Interpreted);
+#else
+	return !RISC_NAME(Interpreted);
+#endif
+}
 
 // Runs it until its clock reaches until (a little past: instructions aren't split).
 void RISC_NAME(Run)(u64 until) {
@@ -981,6 +1012,9 @@ void RISC_NAME(Run)(u64 until) {
 	RISC_NAME(WaitTurn)(until);
 	RISC_NAME(HeadsOn) = RISC_NAME(HeadCount) && !RISC_NAME(WaitPassed);
 #endif
+	if (RISC_NAME(Idle)) {
+		RISC_NAME(IdleTurn)(until);
+	}
 	bool on = false;
 	while (CHIP.clock < until || on) {
 		if (!RISC_NAME(Running)()) {
@@ -993,8 +1027,9 @@ void RISC_NAME(Run)(u64 until) {
 #if RISC_HAS_JIT
 		RISC_NAME(CodeStored) = false;
 		// Compiled code doesn't look for interrupts between its instructions, so it isn't run while one
-		// is only waiting for the instruction after a multiply to be over.
-		if (!CHIP.single && !CHIP.fw && !(CHIP.mac && CHIP.latch) && RISC_NAME(JitRun)(until)) {
+		// is only waiting for the instruction after a multiply to be over. (An interrupt whose stack is
+		// CTRL can have stopped it.)
+		if (CHIP.go && !CHIP.single && !CHIP.fw && !(CHIP.mac && CHIP.latch) && RISC_NAME(JitRun)(until)) {
 			on = RISC_NAME(CodeStored);
 			if (UNLIKELY(on)) {
 				on = RISC_MODE == MODE_FAST && CHIP.pc == RISC_NAME(CodeStoredBy);
@@ -1003,6 +1038,10 @@ void RISC_NAME(Run)(u64 until) {
 		}
 		on = false;
 #endif
+		if (RISC_NAME(PlainOn)() && CHIP.go && !CHIP.single && !CHIP.fw && !(CHIP.mac && CHIP.latch) && RISC_NAME(InRam)(CHIP.pc) &&
+			RISC_NAME(PlainRun)(until)) {
+			continue;
+		}
 		// A single step is used up by the instruction it let run, not by one that asked for it.
 		bool const stepped = CHIP.single;
 		RISC_NAME(Step)();
@@ -1012,22 +1051,26 @@ void RISC_NAME(Run)(u64 until) {
 	}
 #if RISC_HAS_JIT
 	RISC_NAME(WaitTurnEnd)();
-	if (RISC_MODE == MODE_FAST) {
+	if (RISC_MODE == MODE_FAST && !RISC_NAME(PlainOn)()) {
 		RISC_NAME(SpanTurnEnd)();
 	}
 #endif
 }
 
 void RISC_NAME(Interpret)(bool on) {
-#if RISC_HAS_JIT
 	RISC_NAME(Interpreted) = on;
-#else
-	(void) on;
-#endif
+	RISC_NAME(Flush)();
 }
 
-// Compiled code dropped (a state loaded: the RAM isn't what it was made from).
+void RISC_NAME(Plain)(bool on) {
+	RISC_NAME(PlainAsked) = on;
+	RISC_NAME(Flush)();
+}
+
+// Compiled code, and what was worked out from the RAM, dropped (a state loaded: it isn't what they
+// were made from).
 void RISC_NAME(Flush)(void) {
+	RISC_NAME(PlainFlush)();
 #if RISC_HAS_JIT
 	RISC_NAME(JitDirty) = true;
 	RISC_NAME(WaitRound) = 0;
@@ -1036,6 +1079,7 @@ void RISC_NAME(Flush)(void) {
 
 void RISC_NAME(Power)(void) {
 	memset(&CHIP, 0, sizeof(CHIP));
+	RISC_NAME(PlainFlush)();
 #if RISC_HAS_JIT
 	RISC_NAME(JitDirty) = true;
 	RISC_NAME(WaitsForget)();
