@@ -67,7 +67,7 @@ static void setUp(const struct Chip* c) {
 		switch (rnd() % 6) {
 		case 0: r->r[i] = rnd() & 0xff; break;
 		case 1: r->r[i] = c->base + (rnd() & (c->size - 4)); break;       // its RAM
-		case 2: r->r[i] = (c->base & 0xfff000) - 0xf00 + (rnd() & 0x1c);  // its registers
+		case 2: r->r[i] = (c->base & 0xfff000) - 0xf00 + (rnd() & 0x1c); break;  // its registers
 		case 3: r->r[i] = rnd() & 0x1ffffc; break;                        // main RAM
 		case 4: r->r[i] = 0 - (rnd() & 0xff); break;
 		default: r->r[i] = rnd() << 16 ^ rnd(); break;
