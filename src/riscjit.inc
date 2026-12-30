@@ -39,7 +39,6 @@ static struct RISC_NAME(JitBlock) RISC_NAME(Blocks)[RISC_RAM_SIZE >> 1];
 static const void* RISC_NAME(Go)[RISC_RAM_SIZE >> 1];
 static a64ins *RISC_NAME(JitCode), *RISC_NAME(JitNext), *RISC_NAME(JitEnd);
 static bool RISC_NAME(JitOff);
-static bool RISC_NAME(Interpreted);  // asked for by a test (Interpret)
 static bool RISC_NAME(JitFull);  // out of room: everything compiled is dropped
 
 // Compiled code is entered as arqGBA's is, through one piece of code (JitEnter) that saves what C keeps
@@ -146,7 +145,7 @@ static bool RISC_NAME(JitRevive)(u32 start, struct RISC_NAME(JitBlock)* b) {
 		}
 		if (w == d->words) {
 			for (w = 0; w < d->words; w++) {
-				RISC_NAME(Code)[RAM_INDEX(start + 2 * w)] = 1;
+				RISC_NAME(Code)[RAM_INDEX(start + 2 * w)] = CODE_JIT;
 			}
 			b->code = d->code;
 			b->idle = d->idle;
@@ -896,7 +895,7 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 		u32 imm = 0;
 		u32 const words = RISC_NAME(JitLength)(pc, op, &imm);
 		for (u32 w = 0; w < words; w++) {
-			RISC_NAME(Code)[RAM_INDEX(pc + 2 * w)] = 1;
+			RISC_NAME(Code)[RAM_INDEX(pc + 2 * w)] = CODE_JIT;
 		}
 		reach = pc + 2 * words > reach ? pc + 2 * words : reach;
 		if (exact && count) {
@@ -918,7 +917,7 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 		u32 slotImm = 0;
 		u32 const slotWords = RISC_NAME(JitLength)(slotAt, slot, &slotImm);
 		for (u32 w = 0; w < slotWords; w++) {
-			RISC_NAME(Code)[RAM_INDEX(slotAt + 2 * w)] = 1;
+			RISC_NAME(Code)[RAM_INDEX(slotAt + 2 * w)] = CODE_JIT;
 		}
 		reach = slotAt + 2 * slotWords > reach ? slotAt + 2 * slotWords : reach;
 		u32 const relative = slotAt + (u32) (((i32) (op << 22) >> 27) * 2);
@@ -1294,7 +1293,7 @@ static void RISC_NAME(WaitsForget)(void) {
 // Runs compiled code from the PC, if it is in the RAM, until the turn is over or something needs the
 // run loop. false: the interpreter does an instruction instead.
 static bool RISC_NAME(JitRun)(u64 until) {
-	if (RISC_NAME(JitOff) || RISC_NAME(Interpreted) || !RISC_NAME(InRam)(CHIP.pc)) {
+	if (RISC_NAME(JitOff) || RISC_NAME(Interpreted) || RISC_NAME(PlainAsked) || !RISC_NAME(InRam)(CHIP.pc)) {
 		return false;
 	}
 	if (RISC_NAME(JitDirty)) {

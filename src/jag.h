@@ -475,8 +475,10 @@ u32 gpuRamRead(u32 a);
 void gpuRamWrite(u32 a, u32 v);
 void gpuExec(u32 op);
 void gpuFlush(void);
-// For tests: the processor only interpreted, never compiled (gpuInterpret, dspInterpret).
+// For tests: the processor run an instruction at a time (gpuInterpret, dspInterpret), or by the
+// interpreter's faster loop even where there is a recompiler (gpuPlain, dspPlain; riscplain.inc).
 void gpuInterpret(bool on);
+void gpuPlain(bool on);
 void dspPower(void);
 void dspRun(u64 until);
 void dspInterrupt(u32 n);
@@ -487,6 +489,7 @@ void dspRamWrite(u32 a, u32 v);
 void dspExec(u32 op);
 void dspFlush(void);
 void dspInterpret(bool on);
+void dspPlain(bool on);
 // A word of a RISC processor's space as the 68000 (or the other processor) sees it; mask: the bits of
 // the word being written.
 u16 gpuBusRead16(u32 a);

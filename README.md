@@ -14,7 +14,7 @@ was made without one, and `docs/ROADMAP.md` what is left to do.
 | Part | How it is done |
 |---|---|
 | 68000 | Arqulators' shared 68000 (`cpu/m68k`, the one arqGEN runs on), built in `src/cpu.c` with the Jaguar's bus |
-| Graphics processor (Tom) and sound processor (Jerry) | One RISC core, `src/risc.inc`, built twice (`gpu.c`, `dsp.c`) with each chip's memory and its own few instructions. An interpreter that counts each instruction's clock ticks, and a recompiler (`src/riscjit.inc`) written with Arqulators' `emit/`, so it runs on 64-bit ARM and x86-64 |
+| Graphics processor (Tom) and sound processor (Jerry) | One RISC core, `src/risc.inc`, built twice (`gpu.c`, `dsp.c`) with each chip's memory and its own few instructions. An interpreter that counts each instruction's clock ticks, and a recompiler (`src/riscjit.inc`) written with Arqulators' `emit/`, so it runs on 64-bit ARM and x86-64. Where the host gives no memory for code, a faster loop (`src/riscplain.inc`) takes the interpreter's place, with the same results |
 | Object processor | Bitmap and scaled bitmap objects at 1 to 24 bits a pixel, branch, stop and graphics processor objects, drawn a line at a time into the two line buffers |
 | Blitter | One loop that every pixel can go through: both address generators, the logic function, pattern and source data, bit and data comparators, Z buffer, Gouraud shading, clipping. A fill with the pattern or a copy with nothing to test, along a row of the RAM, has a loop of its own that writes the same pixels |
 | Video | Tom's timing registers set the picture's size and rate; CRY, RGB16, mixed and 24-bit modes |
@@ -45,6 +45,8 @@ Retroid Pocket Nova; an AMD mini PC is the second x86-64 machine.
 | The same 28 discs as CHD images (made with chdman 0.285), 50 seconds each, through the libretro core | The same pictures as from their cue sheets, all 28. Such a CHD doesn't say where the second session begins; the core takes the track whose header is the one the CD unit's ROM looks for |
 | An aftermarket set on the Retroid Pocket Nova: 434 images (192 cartridge images, 186 of the same again without their first 8 KB, and 29 `.abs`, 21 `.cof` and 6 JagServer programs), 25 seconds each, started without the boot ROM | 331 show a picture at the end, the same 331 in Balanced and in Fast. Of the other 103: 68 are 34 ports, in both forms, that test for a GameDrive's page register and start over without it (`docs/OPEN-QUESTIONS.md`, 42). With the register made, the same run in Balanced shows a picture at the end for 65 more files than before (399 against 334, counting a picture with more than 5,000 bytes not zero): those ports in both forms, but for one image without its first 8 KB that is still blank at the end. Of the rest, 2 are a demo looking for a Skunkboard (43); 2 are images without their first 8 KB that can't say how they start (40); and 31 are 14 programs not yet looked into, most showing a few colours at the end |
 | `riscfuzz`: the recompiler against the interpreter, on random programs with random interrupts, comparing the whole machine after each stretch; half the rounds run it as Fast does and half as Exact and Balanced do (each turn to end at the same instruction as the interpreter) | 8,000 rounds on a Retroid Pocket Nova and 6,000 on x86-64 with no difference after the last change to the code; 40,000 rounds earlier |
+| `riscfuzz`, its second half: the interpreter's faster loop against the interpreter, half the rounds with the RAM full of small waits | 8,000 rounds on 64-bit ARM with GCC 10 and 12 and on a Mac, 6,000 on x86-64 under emulation, with no difference. 17 faults put into the loop on purpose were all found |
+| The faster loop on cartridges (`jagrun -I 3`) | 50 cartridges over 3,600 frames in all three modes: every frame's picture, sound and RAM as the interpreter has them, and both processors' registers and clocks. 78 million waits passed over, each also gone round an instruction at a time, with no difference |
 | The 64-bit ARM build, on a Raspberry Pi 5 and an RG353M handheld | `riscfuzz`: 2,000 rounds (3.4 million clock ticks) with no difference, and 6,000 more under qemu. Eight cartridges over 900 frames in all three modes, and 18 more over 600 frames in Balanced and Fast under qemu: every run the same picture and sound as the x86-64 build, on both machines. The libretro core with the CD unit's ROM, three discs over 3,000 frames: the same pictures as on x86-64, on both. `riscfuzz` on the handheld: 2,000 rounds with no difference |
 | The 64-bit ARM build on a Retroid Pocket Nova | All 93 cartridges over 1,500 frames in Balanced and Fast: every run the same picture and sound as x86-64. Three discs through the libretro core over 3,000 frames: the same pictures. `riscfuzz`: 2,000 rounds with no difference |
 | The cartridge's EEPROM (the save) | 56 of the 93 read it in their first 25 seconds and 39 write it (a blank one is a first start). Started again with what they wrote, each reads it back, and none changes it |
@@ -104,7 +106,10 @@ The build makes:
   10 address bits, or 0 to choose by the program) and prints what it was at the end. `-L in:out`
   joins two jagruns by a link cable through two named pipes, one's out the other's in, and runs them
   in step.
-- `build/riscfuzz`, the recompiler's check (`ctest` runs 2,000 rounds of it).
+  `-i 3` runs both RISC processors an instruction at a time, and `-I 3` by the interpreter's faster
+  loop, as where there is no memory for compiled code.
+- `build/riscfuzz`, the check of the recompiler and of the interpreter's faster loop (`ctest` runs
+  2,000 rounds of each).
 - with `-DARQ_JAG_APP=ON`, the standalone app.
 
 ## The libretro core

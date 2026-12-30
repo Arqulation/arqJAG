@@ -10,6 +10,12 @@
 // interpreter ends it at), and the interpreter must reach the same machine either way. The code is random, so it reaches the bus, the
 // processor's own registers and its own code as well as ordinary instructions.
 //
+// Then as many rounds of the interpreter's faster loop (riscplain.inc) against the interpreter an
+// instruction at a time. It is to end every turn where the interpreter does in every mode. Half of these
+// rounds fill the RAM with small loops, most of them waits, for it to pass over: on a place in the RAM, on
+// the blitter, on nothing, with turns long enough for many times round, and between turns the RAM written
+// to from outside.
+//
 //   riscfuzz [rounds] [seed]
 
 #include "jag.h"
@@ -48,14 +54,17 @@ struct Chip {
 	void (*interrupt)(u32 n);
 	void (*flush)(void);
 	void (*interpret)(bool on);
+	void (*plain)(bool on);
+	void (*write)(u32 a, u16 v, u16 mask);
 	u32 interrupts;
 };
 
 static struct Jaguar start, after[8];
-static u8 mode;  // the recompiler's this round: MODE_FAST or MODE_BALANCED
+static u8 mode;     // the recompiler's this round: MODE_FAST or MODE_BALANCED
+static bool plain;  // the interpreter's faster loop instead of the recompiler
 static const struct Chip chips[2] = {
-	{ "gpu", &jag.gpu, jag.gpuRam, 0xf03000, 0x1000, gpuRun, gpuInterrupt, gpuFlush, gpuInterpret, 5 },
-	{ "dsp", &jag.dsp, jag.dspRam, 0xf1b000, 0x2000, dspRun, dspInterrupt, dspFlush, dspInterpret, 6 },
+	{ "gpu", &jag.gpu, jag.gpuRam, 0xf03000, 0x1000, gpuRun, gpuInterrupt, gpuFlush, gpuInterpret, gpuPlain, gpuBusWrite16, 5 },
+	{ "dsp", &jag.dsp, jag.dspRam, 0xf1b000, 0x2000, dspRun, dspInterrupt, dspFlush, dspInterpret, dspPlain, dspBusWrite16, 6 },
 };
 
 static void setUp(const struct Chip* c) {
@@ -75,6 +84,10 @@ static void setUp(const struct Chip* c) {
 	}
 	// Somewhere for interrupts to put the PC.
 	r->r[31] = c->base + c->size - 0x100;
+	if (plain && !(rnd() % 8)) {
+		// Now and then its own registers: a store there can stop it.
+		r->r[31] = (c->base & 0xfff000) - 0xf00 + (rnd() & 0x1c) + 4;
+	}
 	r->bank = rnd() & 1 ? 32 : 0;
 	r->flags = (r->bank ? RISC_REGPAGE : 0) | (rnd() & 0x1f0);
 	r->fz = rnd() & 1;
@@ -87,6 +100,67 @@ static void setUp(const struct Chip* c) {
 	r->mtxa = rnd() & 0xffc;
 	r->divctrl = rnd() & 1;
 	r->clock = jag.now;
+}
+
+// An instruction as a wait has them.
+static u16 look(void) {
+	static const u8 looks[] = { 41, 41, 41, 39, 40, 43, 44, 58, 59, 0, 2, 3, 3, 4, 7, 9, 9, 10, 13, 13, 24, 25, 30, 30, 31, 31, 31, 34, 34, 35, 37, 37, 57, 57 };
+	return (u16) (looks[rnd() % sizeof(looks)] << 10 | (rnd() & 0xe7));
+}
+
+// The RAM filled with small loops, most of them with nothing in them that changes from one time round to
+// the next, and registers for them to look with: at the RAM near them, and at the blitter's status.
+static void setUpWaits(const struct Chip* c) {
+	u32 const words = c->size / 2;
+	u32 at = 0, before = 0;
+	while (at < words) {
+		// (Some jump back to the loop before's start, which then has two jumps to it.)
+		u32 const body = rnd() % 7, head = at - before < 12 && !(rnd() % 3) ? before : at;
+		bool const any = !(rnd() % 8);  // anything at all in this one
+		bool const chain = !(rnd() % 3);  // moves among four registers, for one round to lead to the next
+		for (u32 i = 0; i <= body + 1 && at < words; i++, at++) {
+			u16 op = any ? instruction() : chain ? (u16) (34 << 10 | (rnd() & 0x63)) : look();
+			if (i == body) {
+				static const u8 conditions[] = { 0, 0, 0, 1, 2, 4, 8, 5, 20, 24 };
+				op = (u16) (53 << 10 | ((head - at - 1) & 31) << 5 | conditions[rnd() % sizeof(conditions)]);
+			}
+			u32* const l = &c->ram[at >> 1];
+			*l = at & 1 ? (*l & 0xffff0000) | op : (*l & 0xffff) | (u32) op << 16;
+		}
+		before = head;
+	}
+	for (u32 i = 0; i < 64; i++) {
+		if (rnd() % 4) {
+			c->state->r[i] = c->base + (rnd() & (c->size - 4));
+		} else if (rnd() % 2) {
+			c->state->r[i] = c == &chips[0] ? 0xf02238 : rnd() & 0xff;
+		}
+	}
+	c->state->r[31] = c->base + c->size - 0x100;
+	jag.blit.busyUntil = jag.now + rnd() % 6000;
+}
+
+// What is done to the processor from outside before a turn: maybe an interrupt, maybe a long written,
+// maybe the PC put back where it began, to come to the same waits again.
+struct Outside {
+	u32 interrupt;  // a bit
+	bool write, back;
+	u32 at, value;
+};
+
+static void fromOutside(const struct Chip* c, const struct Outside* o) {
+	if (o->interrupt) {
+		c->interrupt((u32) __builtin_ctz(o->interrupt));
+	}
+	if (o->write) {
+		c->write(o->at, (u16) (o->value >> 16), 0xffff);
+		c->write(o->at + 2, (u16) o->value, 0xffff);
+	}
+	if (o->back) {
+		u32 const pc = c == &chips[0] ? start.gpu.pc : start.dsp.pc, at = c == &chips[0] ? 0xf02110 : 0xf1a110;
+		c->write(at, (u16) (pc >> 16), 0xffff);
+		c->write(at + 2, (u16) pc, 0xffff);
+	}
 }
 
 // Where two runs part: both again from the start, the recompiler a block at a time and the interpreter
@@ -193,45 +267,65 @@ int main(int argc, char** argv) {
 	jagInit();
 	jagLoad(NULL, 0);
 	unsigned bad = 0;
-	u64 instructions = 0;
-	for (unsigned round = 0; round < rounds && bad < 5; round++) {
+	u64 instructions = 0, plainTicks = 0;
+	for (unsigned round = 0; round < 2 * rounds && bad < 5; round++) {
 		const struct Chip* c = &chips[round & 1];
+		plain = round >= rounds;
+		bool const waits = plain && (round & 4);
 		u64 const roundSeed = seed;
 		mode = round & 2 ? MODE_BALANCED : MODE_FAST;
 		jagPower(false, mode);
 		setUp(c);
+		if (waits) {
+			setUpWaits(c);
+		}
 		start = jag;
 		u64 times[8], wanted[8];
 		u32 raised[8];
-		// The recompiler's turns.
+		struct Outside outside[8];
+		memset(outside, 0, sizeof(outside));
+		// The recompiler's turns, or the faster loop's.
+		c->plain(plain);
 		c->flush();
 		for (int turn = 0; turn < 8; turn++) {
 			raised[turn] = rnd() % 3 ? 0 : 1u << rnd() % c->interrupts;
-			if (raised[turn]) {
-				c->interrupt((u32) __builtin_ctz(raised[turn]));
+			outside[turn].interrupt = raised[turn];
+			if (waits) {
+				if (rnd() % 2) {
+					outside[turn].interrupt = 0;
+				}
+				outside[turn].write = !(rnd() % 4);
+				outside[turn].back = !(rnd() % 3);
+				outside[turn].at = c->base + (rnd() & (c->size - 4));
+				outside[turn].value = rnd();
+				if (rnd() % 2) {
+					// In the loop it is in, or near it.
+					outside[turn].at = c->base + ((c->state->pc + 4 * (rnd() % 7) - 12) & (c->size - 4));
+					outside[turn].value = (u32) look() << 16 | look();
+				}
 			}
-			wanted[turn] = c->state->clock + 1 + rnd() % 400;
+			fromOutside(c, &outside[turn]);
+			wanted[turn] = c->state->clock + 1 + rnd() % (waits && rnd() % 2 ? 4000 : 400);
 			c->run(wanted[turn]);
 			times[turn] = c->state->clock;
 			after[turn] = jag;
 		}
-		instructions += c->state->clock;
+		*(plain ? &plainTicks : &instructions) += c->state->clock;
+		c->plain(false);
 		// The interpreter's, to the same times.
 		jag = start;
 		jag.mode = MODE_EXACT;
 		c->interpret(true);
 		for (int turn = 0; turn < 8; turn++) {
-			if (raised[turn]) {
-				c->interrupt((u32) __builtin_ctz(raised[turn]));
-			}
+			fromOutside(c, &outside[turn]);
 			// (Balanced: to where the turn was to end, so a turn the recompiler ran on past shows.)
-			c->run(mode == MODE_FAST ? times[turn] : wanted[turn]);
+			c->run(mode == MODE_FAST && !plain ? times[turn] : wanted[turn]);
 			jag.mode = mode;
 			if (memcmp(&jag, &after[turn], sizeof(jag))) {
 				const struct Risc* a = c->state;
 				const struct Risc* b = c == &chips[0] ? &after[turn].gpu : &after[turn].dsp;
-				printf("%s round %u (seed 0x%llx) turn %d differs: interpreter pc %06x clock %llu, recompiler pc %06x clock %llu\n", c->name, round,
-					(unsigned long long) roundSeed, turn, a->pc, (unsigned long long) a->clock, b->pc, (unsigned long long) b->clock);
+				printf("%s round %u (seed 0x%llx) turn %d differs: interpreter pc %06x clock %llu, %s pc %06x clock %llu\n", c->name, round,
+					(unsigned long long) roundSeed, turn, a->pc, (unsigned long long) a->clock, plain ? "faster loop" : "recompiler", b->pc, (unsigned long long) b->clock);
 				for (int i = 0; i < 64; i++) {
 					if (a->r[i] != b->r[i]) {
 						printf("  r%d (bank %d): %08x, %08x\n", i & 31, i >> 5, a->r[i], b->r[i]);
@@ -248,7 +342,11 @@ int main(int argc, char** argv) {
 					printf("  local RAM differs\n");
 				}
 				c->interpret(false);
-				narrow(c, raised, times);
+				if (!waits) {
+					c->plain(plain);
+					narrow(c, raised, times);
+					c->plain(false);
+				}
 				bad++;
 				break;
 			}
@@ -256,6 +354,7 @@ int main(int argc, char** argv) {
 		}
 		c->interpret(false);
 	}
-	printf("%u rounds, %llu ticks run, %u differences\n", rounds, (unsigned long long) instructions, bad);
+	printf("%u rounds, %llu ticks run, and %llu by the faster loop, %u differences\n", rounds, (unsigned long long) instructions,
+		(unsigned long long) plainTicks, bad);
 	return bad ? 1 : 0;
 }
