@@ -113,13 +113,22 @@ static u16 look(void) {
 static void setUpWaits(const struct Chip* c) {
 	u32 const words = c->size / 2;
 	u32 at = 0, before = 0;
+	// Those that may store have no way to the blitter: a blit of any size at all, begun every round, never ends.
+	bool const storing = rnd() % 2;
 	while (at < words) {
 		// (Some jump back to the loop before's start, which then has two jumps to it.)
 		u32 const body = rnd() % 7, head = at - before < 12 && !(rnd() % 3) ? before : at;
-		bool const any = !(rnd() % 8);  // anything at all in this one
+		bool const any = storing && !(rnd() % 4);  // anything at all in this one
+		u32 const start = at;
+		bool const stores = storing && rnd() % 2;  // some of its instructions store
 		bool const chain = !(rnd() % 3);  // moves among four registers, for one round to lead to the next
 		for (u32 i = 0; i <= body + 1 && at < words; i++, at++) {
 			u16 op = any ? instruction() : chain ? (u16) (34 << 10 | (rnd() & 0x63)) : look();
+			// Some store, a count of the rounds among what they do.
+			if (stores && !any && !(rnd() % 3)) {
+				static const u8 kinds[] = { 45, 46, 47, 47, 47, 49, 50, 60, 61 };
+				op = (u16) (rnd() % 2 ? kinds[rnd() % sizeof(kinds)] << 10 | (rnd() & 0x3ff) : (rnd() % 2 ? 3 : 7) << 10 | (rnd() & 0x3ff));
+			}
 			if (i == body) {
 				static const u8 conditions[] = { 0, 0, 0, 1, 2, 4, 8, 5, 20, 24 };
 				op = (u16) (53 << 10 | ((head - at - 1) & 31) << 5 | conditions[rnd() % sizeof(conditions)]);
@@ -127,13 +136,22 @@ static void setUpWaits(const struct Chip* c) {
 			u32* const l = &c->ram[at >> 1];
 			*l = at & 1 ? (*l & 0xffff0000) | op : (*l & 0xffff) | (u32) op << 16;
 		}
+		// A count kept in the RAM, at the loop's start: loaded, added to, stored back (now and then elsewhere).
+		if (stores && !any && body >= 3 && head == start && rnd() % 2) {
+			u32 const n = rnd() & 31, m = rnd() & 31, to = rnd() % 8 ? m : rnd() & 31;
+			u16 const kept[] = { (u16) (41 << 10 | m << 5 | n), (u16) ((rnd() % 2 ? 3 : 7) << 10 | (rnd() & 31) << 5 | n), (u16) (47 << 10 | to << 5 | n) };
+			for (u32 i = 0; i < 3 && start + i < words; i++) {
+				u32* const l = &c->ram[(start + i) >> 1];
+				*l = (start + i) & 1 ? (*l & 0xffff0000) | kept[i] : (*l & 0xffff) | (u32) kept[i] << 16;
+			}
+		}
 		before = head;
 	}
 	for (u32 i = 0; i < 64; i++) {
 		if (rnd() % 4) {
 			c->state->r[i] = c->base + (rnd() & (c->size - 4));
 		} else if (rnd() % 2) {
-			c->state->r[i] = c == &chips[0] ? 0xf02238 : rnd() & 0xff;
+			c->state->r[i] = c == &chips[0] && !storing ? 0xf02238 : rnd() & 0xff;
 		}
 	}
 	c->state->r[31] = c->base + c->size - 0x100;

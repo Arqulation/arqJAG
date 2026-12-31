@@ -13,9 +13,11 @@
 // run loop (Exit). A turn ends at the instruction the interpreter would end it at, in every mode.
 //
 // And a wait is passed over (IdleLook), with rules of its own, so that it is exact in every mode:
-// a loop that stores nothing, reads nothing outside the local RAM but whether the blitter is done, and
-// works nothing out from one round to the next. Such a round takes the same ticks every time and leaves
-// everything as the round before left it, so the clock is moved on by whole rounds.
+// a loop that reads nothing outside the local RAM but whether the blitter is done, stores nothing but the
+// same numbers in the same places of the local RAM, and works nothing out from one round to the next but
+// how many there have been (in a register or a long of the local RAM). Such a round takes the same ticks
+// every time and leaves everything else as the round before left it, so the clock is moved on by whole
+// rounds, and the counts with it.
 enum {
 	WORD_JUMP = 64,  // JUMP and JR, so that one look tells them and these from the rest:
 	WORD_JR,
@@ -43,7 +45,7 @@ static struct RISC_NAME(Word) RISC_NAME(Words)[RISC_RAM_SIZE >> 1];
 static bool RISC_NAME(WordsKnown);  // Words has been set up
 
 // A loop found to be a wait, kept by the jump that ends it.
-enum { LOOPS = 64, LOOP_STEPS = 32, LOOP_FAR = 64, LOOP_COUNTS = 2, LOOP_MISSES = 10 };
+enum { LOOPS = 64, LOOP_STEPS = 32, LOOP_FAR = 64, LOOP_COUNTS = 2, LOOP_STORES = 4, LOOP_PLACES = 16, LOOP_MISSES = 10 };
 struct RISC_NAME(Loop) {
 	u32 at;      // the jump's word
 	u32 made;    // CodeChanges when it was looked at
@@ -54,7 +56,13 @@ struct RISC_NAME(Loop) {
 	bool blitter;  // it reads whether the blitter is done
 	u8 count[LOOP_COUNTS];
 	i8 by[LOOP_COUNTS];
+	bool kept[LOOP_COUNTS];  // it is loaded from where it is stored: the count is the RAM's
 	u16 way[LOOP_STEPS];  // the words a round goes by
+	u32 ops[LOOP_STEPS];  // and what was in each and the one after it as it was learned
+	bool stores;          // it stores, in the local RAM:
+	u8 tallies;           // the longs a round's count is stored in: which, and by how much it goes up
+	u16 tally[LOOP_STORES];
+	i8 tallyBy[LOOP_STORES];
 };
 static struct RISC_NAME(Loop) RISC_NAME(Loops)[LOOPS];
 static u32 RISC_NAME(CodeChanges);  // writes to words worked out
@@ -162,11 +170,27 @@ static u64 RISC_NAME(WriteBits)(u32 op) {
 	return bits;
 }
 
-// Whether a wait may have it: not those that store, multiply and add up, divide, write the other bank or
-// a register that isn't in either, or take their time from a register.
+// A store, but of a phrase. A wait may have some: the same number to the same place every round, or how
+// many rounds there have been (PlaceNote looks at where).
+static bool RISC_NAME(StoresLong)(u32 code) {
+	return (code >= 45 && code <= 47) || code == 49 || code == 50 || code == 60 || code == 61;
+}
+
+static bool RISC_NAME(LoadsLong)(u32 code) {
+	return code == 41 || code == 43 || code == 44 || code == 58 || code == 59;
+}
+
+// The registers a store works its address out from.
+static u64 RISC_NAME(PlaceBits)(u32 op) {
+	u32 const code = op >> 10;
+	return (code != 49 && code != 50 ? 1u << (op >> 5 & 31) : 0) | (code == 49 || code == 60 ? 1u << 14 : 0) |
+		(code == 50 || code == 61 ? 1u << 15 : 0);
+}
+
+// Whether a wait may have it: not those that store a phrase, multiply and add up, divide, write the other
+// bank or a register that isn't in either, or take their time from a register.
 static bool RISC_NAME(Waits)(u32 code) {
-	return !((code >= 18 && code <= 21) || code == 36 || (!RISC_DSP && (code == 42 || code == 48)) || (code >= 45 && code <= 47) ||
-		code == 49 || code == 50 || code == 54 || code == 60 || code == 61);
+	return !((code >= 18 && code <= 21) || code == 36 || (!RISC_DSP && (code == 42 || code == 48)) || code == 54);
 }
 
 // Goes round once from the PC, noting the way, and works out from the instructions gone by whether every
@@ -190,6 +214,7 @@ static bool RISC_NAME(LoopLearn)(struct RISC_NAME(Loop)* l, u32 at, u64 until, b
 		if (!RISC_NAME(Waits)(code)) {
 			return false;
 		}
+		l->ops[l->steps] = op << 16 | RISC_NAME(WordAt)(word + 1);
 		l->way[l->steps++] = (u16) word;
 		ops[count++] = (u16) op;
 		if ((code == 52 || code == 53) && RISC_NAME(Condition)(op & 31)) {
@@ -200,6 +225,10 @@ static bool RISC_NAME(LoopLearn)(struct RISC_NAME(Loop)* l, u32 at, u64 until, b
 			ops[count++] = (u16) slot;
 		}
 		RISC_NAME(Step)();
+		// (A store the run loop has to see to: its own flags or control register, or code.)
+		if (RISC_NAME(Exit)) {
+			return false;
+		}
 	} while (CHIP.pc != head);
 	// By another jump back to the same place: that one will be looked at in its turn. (The first round's
 	// ticks would be told by what this one left in the pipeline.)
@@ -211,19 +240,43 @@ static bool RISC_NAME(LoopLearn)(struct RISC_NAME(Loop)* l, u32 at, u64 until, b
 		u32 const code = ops[i] >> 10;
 		u64 const written = RISC_NAME(WriteBits)(ops[i]);
 		bool const add = code == 3 || code == 7;
-		reads |= add ? 0 : RISC_NAME(ReadBits)(ops[i]);
+		bool const store = RISC_NAME(StoresLong)(code);
+		l->stores |= store;
+		reads |= add ? 0 : store ? RISC_NAME(PlaceBits)(ops[i]) : RISC_NAME(ReadBits)(ops[i]);
 		adds |= add ? written : 0;
 		twice |= writes & written;
 		writes |= written;
 	}
-	u64 const counts = adds & ~twice & ~reads;
+	u64 counts = adds & ~twice & ~reads;
+	// A count kept in the RAM: loaded, added to and stored back (PlaceNote sees that it is to the same
+	// place), its register used for nothing else.
+	u64 kept = 0;
+	for (u32 i = 0; l->stores && i < count; i++) {
+		u32 const n = ops[i] & 31;
+		if (!RISC_NAME(StoresLong)(ops[i] >> 10) || (reads >> n & 1)) {
+			continue;
+		}
+		u32 step = 0;  // loaded, added to, stored
+		for (u32 k = 0; k < count; k++) {
+			u32 const other = ops[k] >> 10;
+			bool const store = RISC_NAME(StoresLong)(other);
+			if ((ops[k] & 31) != n || !((RISC_NAME(WriteBits)(ops[k]) >> n & 1) || store)) {
+				continue;
+			}
+			bool const next = step == 0 ? RISC_NAME(LoadsLong)(other) : step == 1 ? other == 3 || other == 7 : step == 2 && store;
+			step = next ? step + 1 : 4;
+		}
+		kept |= step == 3 ? 1ull << n : 0;
+	}
+	counts |= kept;
 	for (u32 i = 0; i < count; i++) {
 		u32 const m = ops[i] >> 5 & 31, by = m ? m : 32;
-		if (RISC_NAME(WriteBits)(ops[i]) & counts) {
+		if ((ops[i] >> 10 == 3 || ops[i] >> 10 == 7) && (RISC_NAME(WriteBits)(ops[i]) & counts)) {
 			if (l->counts == LOOP_COUNTS) {
 				return false;
 			}
 			l->count[l->counts] = (u8) (ops[i] & 31);
+			l->kept[l->counts] = kept >> (ops[i] & 31) & 1;
 			l->by[l->counts++] = (i8) (ops[i] >> 10 == 3 ? by : 0 - by);
 		}
 	}
@@ -235,11 +288,12 @@ static bool RISC_NAME(LoopLearn)(struct RISC_NAME(Loop)* l, u32 at, u64 until, b
 		rounds++;
 		for (u32 i = 0; i < count; i++) {
 			u64 const written = RISC_NAME(WriteBits)(ops[i]);
+			// (A count isn't among the unknown, but where one is loaded from may be.)
+			bool const known = !(RISC_NAME(ReadBits)(ops[i]) & unknown);
+			alike = alike && known;
 			if (written & counts) {
 				continue;
 			}
-			bool const known = !(RISC_NAME(ReadBits)(ops[i]) & unknown);
-			alike = alike && known;
 			unknown = known ? unknown & ~written : unknown | written;
 		}
 	}
@@ -251,6 +305,84 @@ static bool RISC_NAME(LoopLearn)(struct RISC_NAME(Loop)* l, u32 at, u64 until, b
 		// (A word, a MOVEI's number or the instruction after a jump.)
 		for (u32 word = l->way[i]; word <= l->way[i] + 2u && word < RISC_RAM_SIZE >> 1; word++) {
 			RISC_NAME(Code)[word >> 1] |= CODE_PLAIN;
+		}
+	}
+	return true;
+}
+
+// The places in the local RAM a round loads from and stores to, as it is gone round.
+struct RISC_NAME(Places) {
+	u32 loads, stores;
+	u16 load[LOOP_PLACES], store[LOOP_STORES];
+	u16 keep[LOOP_COUNTS];  // where a count kept is loaded from
+};
+
+// The instruction op, about to be done, is noted if it loads or stores. false: the round can't be passed
+// over, for where it stores: anywhere but the local RAM, or over code.
+static bool RISC_NAME(PlaceNote)(struct RISC_NAME(Loop)* l, struct RISC_NAME(Places)* p, u32 op) {
+	u32 const code = op >> 10, n = op & 31, m = op >> 5 & 31;
+	u32 a;
+	switch (code) {
+	case 39: case 40: case 41: case 45: case 46: case 47: a = REG(m); break;
+	case 43: case 49: a = REG(14) + 4 * (m ? m : 32); break;
+	case 44: case 50: a = REG(15) + 4 * (m ? m : 32); break;
+	case 58: case 60: a = REG(14) + REG(m); break;
+	case 59: case 61: a = REG(15) + REG(m); break;
+	default: return true;
+	}
+	bool const here = RISC_NAME(InRam)(a);
+	u16 const at = here ? (u16) RAM_INDEX(a) : 0;
+	if (!RISC_NAME(StoresLong)(code)) {
+		// (One from outside is for Strayed to tell.)
+		for (u32 i = 0; i < l->counts; i++) {
+			if (l->kept[i] && l->count[i] == n) {
+				p->keep[i] = at;
+				return here;
+			}
+		}
+		if (here && p->loads == LOOP_PLACES) {
+			return false;
+		}
+		if (here) {
+			p->load[p->loads++] = at;
+		}
+		return true;
+	}
+	if (!here || (RISC_NAME(Code)[at] && RISC_RAM[at] != REG(n)) || p->stores == LOOP_STORES) {
+		return false;
+	}
+	// Nor over the wait itself, even with what is there: not all of it need be marked as code.
+	for (u32 i = 0; i < l->steps; i++) {
+		u32 const kind = l->ops[i] >> 26, more = kind == 38 ? 2 : kind == 52 || kind == 53 ? 1 : 0;
+		if (at >= l->way[i] >> 1 && at <= (l->way[i] + more) >> 1) {
+			return false;
+		}
+	}
+	p->store[p->stores++] = at;
+	for (u32 i = 0; i < l->counts; i++) {
+		if (l->count[i] == n) {
+			if (RISC_NAME(Code)[at] || (l->kept[i] && p->keep[i] != at)) {
+				return false;
+			}
+			l->tally[l->tallies] = at;
+			l->tallyBy[l->tallies++] = l->by[i];
+		}
+	}
+	return true;
+}
+
+// Whether no place stored to is loaded from or stored to again in the round.
+static bool RISC_NAME(PlacesApart)(const struct RISC_NAME(Places)* p) {
+	for (u32 i = 0; i < p->stores; i++) {
+		for (u32 k = 0; k < p->loads; k++) {
+			if (p->load[k] == p->store[i]) {
+				return false;
+			}
+		}
+		for (u32 k = 0; k < i; k++) {
+			if (p->store[k] == p->store[i]) {
+				return false;
+			}
 		}
 	}
 	return true;
@@ -274,6 +406,9 @@ static bool RISC_NAME(IdleSkip)(const struct RISC_NAME(Loop)* l, u64 until) {
 		CHIP.clock += rounds * l->ticks;
 		for (u32 i = 0; i < l->counts; i++) {
 			REG(l->count[i]) += (u32) rounds * (u32) (i32) l->by[i];
+		}
+		for (u32 i = 0; i < l->tallies; i++) {
+			RISC_RAM[l->tally[i]] += (u32) rounds * (u32) (i32) l->tallyBy[i];
 		}
 	}
 	return on;
@@ -307,21 +442,44 @@ static NOINLINE void RISC_NAME(IdleLook)(struct RISC_NAME(Word)* w, u64 until) {
 		}
 	}
 	u64 from = CHIP.clock;
+	struct RISC_NAME(Places) places = { 0 }, before;
+	bool told = true;
+	RISC_NAME(Idle) = NULL;
 	for (u32 round = 0; round < l->rounds; round++) {
 		from = CHIP.clock;
 		RISC_NAME(Strayed) = 0;
+		before = places;
+		places.loads = places.stores = 0;
+		l->tallies = 0;
 		for (u32 step = 0; step < l->steps; step++) {
 			// (Another way gone: the wait is over.)
 			if (CHIP.clock >= until || CHIP.pc != RISC_RAM_BASE + 2u * l->way[step]) {
 				return;
 			}
+			if (l->stores) {
+				u32 const word = l->way[step], op = RISC_NAME(WordAt)(word), code = op >> 10;
+				// (The round it was learned from may have stored over it.)
+				told = told && l->ops[step] == (op << 16 | RISC_NAME(WordAt)(word + 1));
+				told = told && RISC_NAME(PlaceNote)(l, &places, op);
+				if ((code == 52 || code == 53) && RISC_NAME(Condition)(op & 31)) {
+					told = told && RISC_NAME(PlaceNote)(l, &places, RISC_NAME(WordAt)(word + 1));
+				}
+			}
 			RISC_NAME(Step)();
+			if (RISC_NAME(Exit)) {
+				RISC_NAME(LoopMiss)(w);
+				return;
+			}
 		}
 		if (CHIP.pc != head) {
 			return;
 		}
+		// In every round, not the last alone: what one of them stored elsewhere, a later one may load.
+		if (l->stores) {
+			told = told && RISC_NAME(PlacesApart)(&places) && (!round || !memcmp(places.store, before.store, places.stores * sizeof(places.store[0])));
+		}
 	}
-	if (RISC_NAME(Strayed) & STRAYED_FAR) {
+	if ((RISC_NAME(Strayed) & STRAYED_FAR) || !told) {
 		RISC_NAME(LoopMiss)(w);
 		return;
 	}

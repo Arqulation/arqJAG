@@ -233,8 +233,13 @@ u32 RISC_NAME(RamRead)(u32 a) {
 
 void RISC_NAME(RamWrite)(u32 a, u32 v) {
 	u32 const i = RAM_INDEX(a);
+	u32 const was = RISC_RAM[i];
 	RISC_RAM[i] = v;
 	if (UNLIKELY(RISC_NAME(Code)[i])) {
+		// (The same number again changes nothing worked out: programs keep numbers right after their code.)
+		if (RISC_NAME(Code)[i] == CODE_PLAIN && was == v) {
+			return;
+		}
 #if RISC_HAS_JIT
 		if (RISC_NAME(Code)[i] & CODE_JIT) {
 			RISC_NAME(JitDirty) = true;
