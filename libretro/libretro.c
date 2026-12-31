@@ -68,10 +68,9 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"at a time, and a game that depends on fine timing between them may behave differently.",
 		NULL, "system", { { "Fast", NULL }, { "Balanced", NULL }, { "Exact", NULL }, { NULL, NULL } }, "Fast" },
 	{ "arq_jag_cpu_core", "CPU Emulation", NULL,
-		"How the two RISC processors are run. Recompiler: usually the fastest. Block Interpreter: without "
-		"generated code, as on systems that don't allow it, where Recompiler is this too. Interpreter: one "
-		"instruction at a time; slowest. In Balanced and Exact all give the same results; in Fast the recompiler's "
-		"timing is a little different.",
+		"How the two RISC processors are run. Recompiler is usually the fastest; where generated code isn't "
+		"allowed it is the Block Interpreter. Interpreter is the slowest. All give the same results, but in Fast "
+		"Recompiler's timing is a little different.",
 		NULL, "system", { { "recompiler", "Recompiler" }, { "blocks", "Block Interpreter" }, { "interpreter", "Interpreter" }, { NULL, NULL } },
 		"recompiler" },
 	{ "arq_jag_address_errors", "Address Errors", NULL,
