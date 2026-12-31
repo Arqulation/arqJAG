@@ -289,9 +289,11 @@ int main(int argc, char** argv) {
 	for (unsigned round = 0; round < 2 * rounds && bad < 5; round++) {
 		const struct Chip* c = &chips[round & 1];
 		plain = round >= rounds;
-		bool const waits = plain && (round & 4);
-		u64 const roundSeed = seed;
 		mode = round & 2 ? MODE_BALANCED : MODE_FAST;
+		// (In Fast the recompiler's turns run on past where they were to end, so what is written between them
+		// comes at another time: its waits are gone round in Balanced.)
+		bool const waits = (plain || mode == MODE_BALANCED) && (round & 4);
+		u64 const roundSeed = seed;
 		jagPower(false, mode);
 		setUp(c);
 		if (waits) {
@@ -324,6 +326,10 @@ int main(int argc, char** argv) {
 			}
 			fromOutside(c, &outside[turn]);
 			wanted[turn] = c->state->clock + 1 + rnd() % (waits && rnd() % 2 ? 4000 : 400);
+			// The recompiler looks for waits where many turns end, so it is given many short ones.
+			for (u64 part = c->state->clock + 24 + 8 * (round >> 3 & 7); waits && !plain && part < wanted[turn]; part += 24 + 8 * (round >> 3 & 7)) {
+				c->run(part);
+			}
 			c->run(wanted[turn]);
 			times[turn] = c->state->clock;
 			after[turn] = jag;
