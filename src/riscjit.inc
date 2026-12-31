@@ -21,8 +21,21 @@
 // target.
 #define A64X64_MAP { RDI, RSI, RDX, -1, -1, -1, -1, -1, -1, RAX, RCX, R8, R9, -1, -1, -1, -1, -1, -1, RBX, -1, -1, R12, -1, RBP, R13, -1, -1, R14, R15, -1 }
 #include "x64a64.h"
+#elif defined(__arm__)
+#include "a32a64.h"
 #else
 #include "a64emit.h"
+#endif
+
+// An address stored at the one in rn, and loaded from the table at rn by the number in rm.
+#if !defined(__arm__) && !defined(JIT_PTR)
+#define JIT_PTR
+static inline void a64_str_ptr(struct A64* e, int rt, int rn) {
+	a64_str_x(e, rt, rn, 0);
+}
+static inline void a64_ldr_ptr_reg(struct A64* e, int rt, int rn, int rm) {
+	a64_ldr_x_reg_lsl3(e, rt, rn, rm);
+}
 #endif
 
 enum { JIT_MAX = 48, JIT_CODE = 16 << 20, JIT_EXITS = 4 * JIT_MAX + 4 };
@@ -100,6 +113,8 @@ static void RISC_NAME(JitUnlink)(a64ins* site) {
 #if defined(__x86_64__)
 	static const u8 nop5[5] = { 0x0F, 0x1F, 0x44, 0x00, 0x00 };
 	memcpy(site, nop5, sizeof(nop5));
+#elif defined(__arm__)
+	a64_unlink(site);
 #else
 	*site = 0xD503201F;
 	__builtin___clear_cache((char*) site, (char*) (site + 1));
@@ -414,14 +429,14 @@ static void RISC_NAME(JitGoOn)(JX* x, u32 target, bool indirect) {
 		outside = a64_cbnz_w(e, 11);
 		a64_lsr_w_imm(e, 10, 10, 1);
 		a64_mov_x_imm(e, 11, (uintptr_t) RISC_NAME(Go));
-		a64_ldr_x_reg_lsl3(e, 12, 11, 10);
+		a64_ldr_ptr_reg(e, 12, 11, 10);
 		none = a64_cbz_x(e, 12);
 		a64_br(e, 12);
 	} else {
 		a64ins* const site = a64_link_site(e);
 		a64_mov_x_imm(e, 9, (uintptr_t) site);
 		a64_mov_x_imm(e, 10, (uintptr_t) &RISC_NAME(LinkFrom));
-		a64_str_x(e, 9, 10, 0);
+		a64_str_ptr(e, 9, 10);
 		a64_mov_w_imm(e, 9, target);
 		a64_mov_x_imm(e, 10, (uintptr_t) &RISC_NAME(LinkTo));
 		a64_str_w(e, 9, 10, 0);
@@ -838,6 +853,11 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 		RISC_NAME(JitEnd) = RISC_NAME(JitCode) + JIT_CODE / sizeof(a64ins) - 1;
 		// JitEnter (x0 the processor, x1 the clock the turn ends at, x2 the block) and JitExitCode.
 		struct A64 t = { .p = RISC_NAME(JitCode), .end = RISC_NAME(JitEnd) };
+#if defined(__arm__)
+		a32Enter(&t, OFF(bank), RISC_RAM);
+		RISC_NAME(JitExitCode) = t.p;
+		a32Leave(&t);
+#else
 		a64_stp_x_pre(&t, 29, 30, SP, -96);
 		a64_stp_x(&t, 19, 20, SP, 16);
 		a64_stp_x(&t, 21, 22, SP, 32);
@@ -860,6 +880,7 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 		a64_ldp_x(&t, 27, 28, SP, 80);
 		a64_ldp_x_post(&t, 29, 30, SP, 96);
 		a64_ret(&t);
+#endif
 		__builtin___clear_cache((char*) RISC_NAME(JitCode), (char*) t.p);
 		RISC_NAME(JitEnter) = (void (*)(struct Risc*, u64, const void*)) (void*) RISC_NAME(JitCode);
 		RISC_NAME(JitBase) = RISC_NAME(JitNext) = t.p;

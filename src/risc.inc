@@ -112,7 +112,7 @@ static inline void RISC_NAME(Issue)(u32 op) {
 // so a count that hasn't moved says it is as the last turn left it (WaitTurn).
 static u32 RISC_NAME(Touched);
 
-#if defined(RISC_JIT) && (defined(__aarch64__) || defined(__x86_64__))
+#if defined(RISC_JIT) && (defined(__aarch64__) || defined(__x86_64__) || (defined(__arm__) && __ARM_ARCH >= 7))
 #define RISC_HAS_JIT 1
 // Exit was set only by a store over code, so compiled code leaves in the middle of a block for it. Which
 // longs are marked depends on what has been compiled so far, so Fast goes on from there to where the

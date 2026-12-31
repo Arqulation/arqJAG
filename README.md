@@ -14,7 +14,7 @@ was made without one, and `docs/ROADMAP.md` what is left to do.
 | Part | How it is done |
 |---|---|
 | 68000 | Arqulators' shared 68000 (`cpu/m68k`, the one arqGEN runs on), built in `src/cpu.c` with the Jaguar's bus |
-| Graphics processor (Tom) and sound processor (Jerry) | One RISC core, `src/risc.inc`, built twice (`gpu.c`, `dsp.c`) with each chip's memory and its own few instructions. An interpreter that counts each instruction's clock ticks, and a recompiler (`src/riscjit.inc`) written with Arqulators' `emit/`, so it runs on 64-bit ARM and x86-64. Where the host gives no memory for code, a faster loop (`src/riscplain.inc`) takes the interpreter's place, with the same results |
+| Graphics processor (Tom) and sound processor (Jerry) | One RISC core, `src/risc.inc`, built twice (`gpu.c`, `dsp.c`) with each chip's memory and its own few instructions. An interpreter that counts each instruction's clock ticks, and a recompiler (`src/riscjit.inc`) written with Arqulators' `emit/`, so it runs on 64-bit ARM and x86-64, and on 32-bit ARM (ARMv7) through `src/a32a64.h`. Where the host gives no memory for code, a faster loop (`src/riscplain.inc`) takes the interpreter's place, with the same results |
 | Object processor | Bitmap and scaled bitmap objects at 1 to 24 bits a pixel, branch, stop and graphics processor objects, drawn a line at a time into the two line buffers |
 | Blitter | One loop that every pixel can go through: both address generators, the logic function, pattern and source data, bit and data comparators, Z buffer, Gouraud shading, clipping. A fill with the pattern or a copy with nothing to test, along a row of the RAM, has a loop of its own that writes the same pixels |
 | Video | Tom's timing registers set the picture's size and rate; CRY, RGB16, mixed and 24-bit modes |
@@ -32,7 +32,7 @@ the 68000 changes it. All three are deterministic, and a state saved in one load
 **CPU Emulation** chooses how the two RISC processors are run, on every platform and while a game runs.
 The recompiler turns their code into the host's own. The block interpreter (`src/riscplain.inc`) works
 each instruction out once and passes over waits, without generated code; it is what the recompiler falls
-back on where a system doesn't allow that (iOS, tvOS) or there is none (32-bit ARM). The interpreter runs
+back on where a system doesn't allow that (iOS, tvOS). The interpreter runs
 them an instruction at a time and is the slowest. In Balanced and Exact all three give the same results. In
 Fast the recompiler ends its turns elsewhere than the other two, so a game may run slightly differently:
 netplay players use the same one there. Save states move between them.
