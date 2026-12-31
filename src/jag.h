@@ -484,8 +484,8 @@ u32 gpuRamRead(u32 a);
 void gpuRamWrite(u32 a, u32 v);
 void gpuExec(u32 op);
 void gpuFlush(void);
-// For tests: the processor run an instruction at a time (gpuInterpret, dspInterpret), or by the
-// interpreter's faster loop even where there is a recompiler (gpuPlain, dspPlain; riscplain.inc).
+// The processor run an instruction at a time (gpuInterpret, dspInterpret), or by the interpreter's faster
+// loop even where there is a recompiler (gpuPlain, dspPlain; riscplain.inc): CPU Emulation's choices.
 void gpuInterpret(bool on);
 void gpuPlain(bool on);
 void dspPower(void);

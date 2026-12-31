@@ -128,7 +128,7 @@ static bool RISC_NAME(JitDirty);
 enum { CODE_JIT = 1, CODE_PLAIN = 2 };
 static u8 RISC_NAME(Code)[RISC_RAM_SIZE >> 2];
 static void RISC_NAME(PlainForget)(u32 i);
-// For tests: an instruction at a time whatever else could be done (Interpret), or the interpreter's
+// Chosen, or for tests: an instruction at a time whatever else could be done (Interpret), or the interpreter's
 // faster loop even where the recompiler could run (Plain).
 static bool RISC_NAME(Interpreted), RISC_NAME(PlainAsked);
 // Set by a store that the code running can't go on past as if nothing happened: its own flags or

@@ -67,6 +67,13 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"short way before the others catch up. Fast lets the RISC processors' recompiled code run on a longer way "
 		"at a time, and a game that depends on fine timing between them may behave differently.",
 		NULL, "system", { { "Fast", NULL }, { "Balanced", NULL }, { "Exact", NULL }, { NULL, NULL } }, "Fast" },
+	{ "arq_jag_cpu_core", "CPU Emulation", NULL,
+		"How the two RISC processors are run. Recompiler: usually the fastest. Block Interpreter: without "
+		"generated code, as on systems that don't allow it, where Recompiler is this too. Interpreter: one "
+		"instruction at a time; slowest. In Balanced and Exact all give the same results; in Fast the recompiler's "
+		"timing is a little different.",
+		NULL, "system", { { "recompiler", "Recompiler" }, { "blocks", "Block Interpreter" }, { "interpreter", "Interpreter" }, { NULL, NULL } },
+		"recompiler" },
 	{ "arq_jag_address_errors", "Address Errors", NULL,
 		"Whether the 68000 takes an address error for a word or long access, or an instruction, at an odd "
 		"address, as the processor does. Off leaves the address's lowest bit out, a few per cent faster; no game "
@@ -1147,12 +1154,30 @@ static i32 rotaryTurn(unsigned port) {
 	return turn;
 }
 
+// Puts the RISC processors on the CPU Emulation chosen, when it changed. Where there is no recompiler the
+// block interpreter runs them in its place.
+static void applyCpuCore(void) {
+	enum { CORE_RECOMPILER, CORE_BLOCKS, CORE_INTERPRETER };
+	static int core = CORE_RECOMPILER;
+	int const now = optionIs(environ_cb, "arq_jag_cpu_core", "interpreter") ? CORE_INTERPRETER :
+		optionIs(environ_cb, "arq_jag_cpu_core", "blocks") ? CORE_BLOCKS : CORE_RECOMPILER;
+	if (now == core) {
+		return;
+	}
+	core = now;
+	gpuInterpret(now == CORE_INTERPRETER);
+	dspInterpret(now == CORE_INTERPRETER);
+	gpuPlain(now == CORE_BLOCKS);
+	dspPlain(now == CORE_BLOCKS);
+}
+
 void retro_run(void) {
 	bool updated = false;
 	if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated) {
 		optionsForget();
 	}
 	jagAddressErrors = optionIs(environ_cb, "arq_jag_address_errors", "enabled");
+	applyCpuCore();
 	int const now = mode();
 	if (now != jag.mode) {
 		// Code made for one mode's way of running isn't kept for another's.

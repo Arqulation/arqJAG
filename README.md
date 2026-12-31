@@ -29,6 +29,14 @@ lets that code run on to the end of a block and passes over waits, 512 ticks at 
 while after the 68000 writes to either of them, so that one reads what the 68000 left for it before
 the 68000 changes it. All three are deterministic, and a state saved in one loads in the others.
 
+**CPU Emulation** chooses how the two RISC processors are run, on every platform and while a game runs.
+The recompiler turns their code into the host's own. The block interpreter (`src/riscplain.inc`) works
+each instruction out once and passes over waits, without generated code; it is what the recompiler falls
+back on where a system doesn't allow that (iOS, tvOS) or there is none (32-bit ARM). The interpreter runs
+them an instruction at a time and is the slowest. In Balanced and Exact all three give the same results. In
+Fast the recompiler ends its turns elsewhere than the other two, so a game may run slightly differently:
+netplay players use the same one there. Save states move between them.
+
 ## Status
 
 Everything below was run with no one at the controls: a program is started and left alone, and
