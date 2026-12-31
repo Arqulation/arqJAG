@@ -38,7 +38,7 @@ static inline void a64_ldr_ptr_reg(struct A64* e, int rt, int rn, int rm) {
 }
 #endif
 
-enum { JIT_MAX = 48, JIT_CODE = 16 << 20, JIT_EXITS = 4 * JIT_MAX + 4 };
+enum { JIT_MAX = 48, JIT_CODE = 16 << 20, JIT_EXITS = 8 * JIT_MAX + 8 };
 
 struct RISC_NAME(JitBlock) {
 	const void* code;
@@ -96,6 +96,13 @@ static u32 RISC_NAME(DormantCount), RISC_NAME(DormantWordCount);
 struct RISC_NAME(JitCtx) {
 	struct A64 e;
 	a64ins* exits[JIT_EXITS];
+	// Balanced: the block's code with JitStop before each instruction (stops: where each one is), then
+	// again without (JitCompile).
+	a64ins* stops[JIT_MAX + 1];
+	u32 most;            // the ticks at the last JitStop
+	u32 stopCount;       // instructions with one
+	bool free;           // the code without them is being emitted
+	const a64ins* next;  // in it, where the code with them has the next instruction (NULL: no JitStop from there on)
 	unsigned exitCount;
 	u32 ticks;  // of the native instructions so far
 	bool mac;   // the interpreter's "last was IMULTN or IMACN" may be set
@@ -386,6 +393,19 @@ static void RISC_NAME(JitStop)(JX* x, u32 pc) {
 	a64_patch(on, e->p);
 }
 
+// In a block's code without JitStop, after a call that may have taken any time: on in the code with it, at
+// the next instruction, unless the turn still has time for the rest of the block.
+static void RISC_NAME(JitTimeLeft)(JX* x) {
+	struct A64* e = &x->e;
+	if (!x->free || !x->next) {
+		return;
+	}
+	a64_ldr_x(e, 9, XS, OFF(clock));
+	a64_add_x_imm(e, 9, 9, x->most);
+	a64_cmp_x(e, 9, XU);
+	a64_patch(a64_bcond(e, A64_HS), x->next);
+}
+
 // After a call that may have stored somewhere that matters: the block left if it did, with the PC the
 // call left and the clock moved on by the block's ticks and extra.
 static void RISC_NAME(JitExitCheck)(JX* x, u32 extra) {
@@ -475,6 +495,15 @@ static void RISC_NAME(JitLoadLong)(JX* x, u32 n, u32 after, u32 ticks) {
 	RISC_NAME(JitCall)(x, RISC_NAME(JitLoad));
 	a64_mov_w(e, 9, 0);
 	RISC_NAME(JitClock)(x, x->ticks + ticks, true);
+	if (x->free && x->next) {
+		RISC_NAME(JitSt)(x, 9, n);
+		RISC_NAME(JitTimeLeft)(x);
+		a64ins* const on = a64_b(e);
+		a64_patch(done, e->p);
+		RISC_NAME(JitSt)(x, 9, n);
+		a64_patch(on, e->p);
+		return;
+	}
 	a64_patch(done, e->p);
 	RISC_NAME(JitSt)(x, 9, n);
 }
@@ -503,6 +532,7 @@ static void RISC_NAME(JitStoreLong)(JX* x, u32 n, u32 after, u32 ticks) {
 	RISC_NAME(JitCall)(x, RISC_NAME(JitStore));
 	RISC_NAME(JitClock)(x, x->ticks + ticks, true);
 	RISC_NAME(JitExitCheck)(x, ticks);
+	RISC_NAME(JitTimeLeft)(x);
 	a64_patch(done, e->p);
 }
 
@@ -775,6 +805,7 @@ static void RISC_NAME(JitInstruction)(JX* x, u32 op, u32 address, u32 imm, u32 w
 	if (code == 45 || code == 46 || (!RISC_DSP && code == 48)) {
 		RISC_NAME(JitExitCheck)(x, 0);
 	}
+	RISC_NAME(JitTimeLeft)(x);
 }
 
 // ---- Waits
@@ -889,7 +920,8 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 	// The multiply flag may be set from before the block: its first instruction clears it.
 	JX x = { .e = { .p = RISC_NAME(JitNext), .end = RISC_NAME(JitEnd) }, .mac = true };
 	struct A64* e = &x.e;
-	a64ins* const entry = e->p;
+	a64ins* const begin = e->p;
+	a64ins* entry = begin;
 	// A loop's head leaves for the run loop, before it does anything, the first time it is come to in a
 	// turn (see Heads).
 	b->head = RISC_NAME(IsHead)(start);
@@ -907,6 +939,7 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 	// Outside Fast compiled code ends a turn where the interpreter would (JitStop), and a jump to itself
 	// is gone round like any other block.
 	bool const exact = RISC_MODE != MODE_FAST;
+again:
 	for (unsigned count = 0; count < JIT_MAX && !ended; count++) {
 		// An instruction that doesn't all fit in the RAM is the interpreter's.
 		if (pc + 6 > last) {
@@ -919,7 +952,12 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 			RISC_NAME(Code)[RAM_INDEX(pc + 2 * w)] = CODE_JIT;
 		}
 		reach = pc + 2 * words > reach ? pc + 2 * words : reach;
-		if (exact && count) {
+		if (x.free) {
+			x.next = count + 1 < x.stopCount ? x.stops[count + 1] : NULL;
+		} else if (exact && count) {
+			x.stops[count] = e->p;
+			x.most = x.ticks;
+			x.stopCount = count + 1;
 			RISC_NAME(JitStop)(&x, pc);
 		}
 		if (code != 52 && code != 53) {
@@ -1051,6 +1089,22 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 	a64_add_x_imm(e, 9, 9, x.ticks);
 	a64_str_x(e, 9, XS, OFF(clock));
 	RISC_NAME(JitGoOn)(&x, pc, false);
+	// Balanced: the clock is looked at before each instruction only when the turn may end in the block. With
+	// time for all of it (and the first instruction's wait, two ticks at most), it is run by code that looks once.
+	if (RISC_MODE == MODE_BALANCED && !x.free && x.stopCount > 2) {
+		x.free = true;
+		entry = e->p;
+		a64_ldr_x(e, 9, XS, OFF(clock));
+		a64_add_x_imm(e, 9, 9, x.most + 2);
+		a64_cmp_x(e, 9, XU);
+		a64_patch(a64_bcond(e, A64_HS), begin);
+		x.ticks = x.pend = 0;
+		x.issued = x.slot = false;
+		x.mac = true;
+		pc = start;
+		ended = false;
+		goto again;
+	}
 	for (unsigned i = 0; i < x.exitCount; i++) {
 		a64_patch(x.exits[i], RISC_NAME(JitExitCode));
 	}
@@ -1060,7 +1114,7 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 		RISC_NAME(JitDirty) = true;
 		return false;
 	}
-	__builtin___clear_cache((char*) entry, (char*) e->p);
+	__builtin___clear_cache((char*) begin, (char*) e->p);
 	RISC_NAME(JitNext) = e->p;
 	b->code = (const void*) entry;
 	RISC_NAME(Go)[(start - RISC_RAM_BASE) >> 1] = b->idle ? NULL : b->code;
