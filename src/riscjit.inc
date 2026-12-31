@@ -794,6 +794,11 @@ static void RISC_NAME(JitInstruction)(JX* x, u32 op, u32 address, u32 imm, u32 w
 		return;
 	}
 	// The interpreter's: it clears or sets its own multiply flag and moves the clock on itself.
+	// (Out of room, the emitter is no longer in the buffer, and going back there would write past its end:
+	// the block is dropped anyway.)
+	if (e->full) {
+		return;
+	}
 	e->p = start;
 	RISC_NAME(JitClock)(x, x->ticks, false);
 	a64_mov_w_imm(e, 0, op);
