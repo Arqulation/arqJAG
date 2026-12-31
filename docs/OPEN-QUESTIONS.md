@@ -445,6 +445,15 @@ so much of this is held to by that check; the rest is marked.
     entries, before a session's first track, and the core reads that (`chdSessions`); a CHD from
     chdman 0.285, which writes none, takes the header route. A CHD with such an entry added by
     hand before its third track gives the same pictures as its cue sheet.
+    Four kinds of image that Arqulators reads are left out on purpose. An `.iso` has neither
+    sessions nor audio tracks, and an `.ecm` by itself is read as one data track (a cue sheet
+    whose files are stored as `.bin.ecm` opens). A `.ccd` or `.mds` can describe two sessions, but
+    Arqulators opens only those with one, and there is no real two-session file of either kind to
+    test a change with.
+    Not tested: achievements in RetroArch for a cartridge opened as a whole `.zip` or `.7z`. The
+    core opens archives itself, so RetroArch has only the archive's path to identify the game by
+    (from its source), and probably won't find it. One named inside the archive, as playlists name
+    them, comes to the core as RetroArch read it and should be found.
 39. **Not done, or guessed.** The subcode (its interrupts and data registers), data errors, a
     seek and spin-up times are not made. The unit's schematic brings data errors (CD_ERR) and
     the subcode (SUBCD) into Butch, and Atari's factory test reads both through it, but no document

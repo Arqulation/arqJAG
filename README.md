@@ -124,7 +124,10 @@ The build makes:
 
 It opens cartridges (`.j64`, `.jag`, `.rom`, `.bin`, whole or without their first 8 KB), programs
 (`.abs`, `.cof`, `.prg` and JagServer files, for RAM or linked to run from the cartridge) and
-Jaguar CD discs (`.cue`, `.chd`). The system folder may hold:
+Jaguar CD discs (`.cue`, `.chd`, and an `.m3u` list of them), and any of these in a `.zip` or `.7z`. A disc
+is read from its archive without unpacking it where that can be done; the Archives option has the other
+ways. Other kinds of disc image aren't taken, as they don't give the core a Jaguar CD's two sessions
+([docs/OPEN-QUESTIONS.md](docs/OPEN-QUESTIONS.md), 38). The system folder may hold:
 
 | File | What it is |
 |---|---|

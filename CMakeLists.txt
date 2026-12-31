@@ -47,7 +47,7 @@ add_test(NAME boot COMMAND boot)
 
 # The libretro core, with Arqulators' libretro pieces and its disc reader for the CD unit.
 add_library(arq_jag_libretro SHARED libretro/libretro.c)
-target_link_libraries(arq_jag_libretro PRIVATE arq_jag arqulators-disc arqulators-libretro)
+target_link_libraries(arq_jag_libretro PRIVATE arq_jag arqulators-disc arqulators-archive arqulators-libretro)
 set_target_properties(arq_jag_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden)
 if(APPLE)
 	# Apple's linker has no version script; it exports by name and refuses undefined names by itself
@@ -61,5 +61,5 @@ option(ARQ_JAG_APP "Build arq_jag, the standalone SDL2 app" OFF)
 if(ARQ_JAG_APP)
 	arqulators_app(arq_jag-app DESCRIPTOR ${CMAKE_CURRENT_SOURCE_DIR}/app.cmake
 		SOURCES libretro/libretro.c app/hooks.c INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/libretro
-		LIBS arq_jag arqulators-disc arqulators-libretro)
+		LIBS arq_jag arqulators-disc arqulators-archive arqulators-libretro)
 endif()

@@ -12,12 +12,12 @@ set(APP_BUILD_OPTION ARQ_JAG_APP)
 set(APP_BUILD_TARGET arq_jag-app)
 # For the desktop: what it is, and the files it opens.
 set(APP_COMMENT "Atari Jaguar and Jaguar CD emulator")
-set(APP_MIME application/x-atari-jaguar-rom application/zip)
+set(APP_MIME application/x-atari-jaguar-rom application/x-cue application/x-chd application/zip application/x-7z-compressed)
 # The console's screen: the window is a multiple of it before a game says its own.
 set(APP_WINDOW 320 240)
 # The game list's files (archives too), and what's looked for inside an archive.
-set(APP_EXTENSIONS j64 jag rom abs cof prg bin cue chd zip 7z)
-set(APP_ARCHIVED j64 jag rom abs cof prg bin)
+set(APP_EXTENSIONS j64 jag rom abs cof prg bin cue chd m3u zip 7z)
+set(APP_ARCHIVED j64 jag rom abs cof prg bin cue chd m3u)
 # The systems: each one's key (its folder setting is <key>_folder), name, and the folder names it's
 # found by in the Games folder (its key and these, any case). The keys are ROCKNIX's and ES-DE's folders.
 set(APP_SYSTEMS atarijaguar atarijaguarcd)

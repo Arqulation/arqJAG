@@ -5,13 +5,18 @@
 // arqJAG as a libretro core: cartridges, programs for RAM and Jaguar CD discs.
 
 #include "jag.h"
+#include "archive.h"
+#include "crc32.h"
 #include "disc.h"
 #include "files.h"
 #include "libretro.h"
 #include "options.h"
+#include "patch.h"
 #include "stickdpad.h"
 #include "workers.h"
+#include <file/archive_file.h>
 #include <libchdr/chd.h>
+#include <lists/string_list.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,7 +62,7 @@ static struct retro_core_option_v2_category optionCategories[] = {
 	{ "video", "Video", "The picture." },
 	{ "input", "Input", "The controllers." },
 	{ "link", "Link", "Two consoles linked by a cable." },
-	{ "media", "Media and Saves", "The cartridge's save chip and the CD unit's save cartridge." },
+	{ "media", "Media and Saves", "How a disc in an archive is read, the cartridge's save chip and the CD unit's save cartridge." },
 	{ NULL, NULL, NULL },
 };
 
@@ -129,6 +134,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"step, so a connection slower than this slows both down. More keeps full speed over a slower "
 		"connection, but a game may give up on the link. Applies when a game is loaded.",
 		NULL, "link", { { "1", "4 ms" }, { "2", "8 ms" }, { "4", "17 ms" }, { "8", "33 ms" }, { "12", "50 ms" }, { NULL, NULL } }, "2" },
+	{ "arq_jag_archives", "Archives", NULL,
+		"How a disc in a .zip or .7z is read. In Place reads it from the archive as it is (a .7z, or a CHD "
+		"inside, goes to RAM). RAM refuses a disc it has no room for; Compressed RAM needs about a quarter "
+		"less. Applies when a game is loaded.",
+		NULL, "media", { { "In Place", NULL }, { "RAM", NULL }, { "RAM, compressed", "Compressed RAM" }, { "Storage", NULL }, { NULL, NULL } }, "In Place" },
 	{ "arq_jag_eeprom", "Save Chip", NULL,
 		"The size of the cartridge's EEPROM, where its saves are kept. Atari's cartridges have 128 bytes and a "
 		"few later ones more. Auto knows those, and makes the chip bigger for any other game that asks for more "
@@ -322,6 +332,12 @@ void retro_set_environment(retro_environment_t cb) {
 	}
 	bool noGame = false;
 	cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &noGame);
+	// A cartridge named by itself comes as the frontend read it, from an archive too, so that its achievements
+	// and patches are found as for any other core.
+	static const struct retro_system_content_info_override overrides[] = {
+		{ "j64|jag|rom|abs|cof|prg|bin", false, false }, { "zip|7z", true, false }, { NULL, false, false },
+	};
+	cb(RETRO_ENVIRONMENT_SET_CONTENT_INFO_OVERRIDE, (void*) overrides);
 	giveDiscControl(cb);
 	optionsGive(cb, &options);
 }
@@ -361,9 +377,9 @@ void retro_get_system_info(struct retro_system_info* info) {
 	memset(info, 0, sizeof(*info));
 	info->library_name = "arqJAG";
 	info->library_version = ARQ_JAG_VERSION;
-	info->valid_extensions = "j64|jag|rom|abs|cof|prg|bin|cue|chd|m3u";
+	info->valid_extensions = "j64|jag|rom|abs|cof|prg|bin|cue|chd|m3u|zip|7z";
 	info->need_fullpath = true;
-	info->block_extract = false;
+	info->block_extract = true;  // (a disc is read from its archive)
 }
 
 // A field is VP + 1 half lines of HP + 1 clock ticks, as the boot ROM sets them for each standard.
@@ -502,7 +518,17 @@ static bool cueSessions(const char* path, u8* session) {
 		return false;
 	}
 	size_t size = 0;
-	uint8_t* text = arqReadFile(path, &size);
+	uint8_t* text = NULL;
+	FILE* const f = archiveFopen(path);
+	if (f) {
+		// (a sheet in an archive; one of 99 tracks is a few KB)
+		enum { MOST = 1 << 20 };
+		text = malloc(MOST);
+		size = text ? fread(text, 1, MOST, f) : 0;
+		fclose(f);
+	} else {
+		text = arqReadFile(path, &size);
+	}
 	if (!text) {
 		return false;
 	}
@@ -646,15 +672,36 @@ static void readToc(const char* path) {
 
 // ---- Discs: an .m3u's, swapped with the lid open
 
-static char gamePath[4096];
+// The game's path as the frontend gave it, and the disc image or list to open: that path, or the one in
+// its archive ("Game.zip#Game.cue", or a file unpacked from it), which archive keeps open.
+static char gamePath[4096], imagePath[8300];
+static struct Archive* archive;
+static struct Archive* listedArchive;  // the disc's, when an .m3u lists a .zip or .7z
 static int discs, discIndex;
 static bool lidOpen;
+static char discError[512];  // why openDisc failed
+
+// Whether path is an archive or names a file in one as frontends do ("Game.zip#Game.j64"): the archive's
+// path in out, and the file's name returned (empty for the archive itself), NULL when it's neither.
+static const char* inArchive(const char* path, char* out, size_t size) {
+	for (const char* hash = strchr(path, '#'); hash; hash = strchr(hash + 1, '#')) {
+		snprintf(out, size, "%.*s", (int) (hash - path), path);
+		if (archiveIs(out)) {
+			return hash + 1;
+		}
+	}
+	snprintf(out, size, "%s", path);
+	return archiveIs(path) ? path + strlen(path) : NULL;
+}
 
 // The index'th disc of an .m3u, beside it unless the list gives a whole path (a list saved with a
 // byte order mark, spaces round a name or Windows' backslashes read as Arqulators' disc reader reads
 // them). The image's own path is wanted, not only the disc: its sessions come from its cue sheet or CHD.
 static bool m3uEntry(const char* list, int index, char* out, size_t size) {
-	FILE* f = fopen(list, "r");
+	FILE* f = archiveFopen(list);
+	if (!f) {
+		f = fopen(list, "r");
+	}
 	if (!f) {
 		return false;
 	}
@@ -681,8 +728,13 @@ static bool m3uEntry(const char* list, int index, char* out, size_t size) {
 		if (!name[0] || name[0] == '#' || n++ != index) {
 			continue;
 		}
-		const char* slash = strrchr(list, '/');
-		if (name[0] == '/' || !slash) {
+		char outer[4096];
+		const char* const member = inArchive(list, outer, sizeof(outer));
+		const char* const slash = strrchr(list, '/');
+		if (member && !strchr(member, '/')) {
+			// (a list at the top of an archive read in place)
+			snprintf(out, size, "%s#%s", outer, name);
+		} else if (name[0] == '/' || !slash) {
 			snprintf(out, size, "%s", name);
 		} else {
 			snprintf(out, size, "%.*s/%s", (int) (slash - list), list, name);
@@ -693,17 +745,58 @@ static bool m3uEntry(const char* list, int index, char* out, size_t size) {
 	return found;
 }
 
+// An archive's disc made ready to read, the way the Archives option says; NULL with why in discError.
+static struct Archive* openArchive(const char* path) {
+	const char* const where = optionValue(environ_cb, "arq_jag_archives");
+	enum ArchiveMode const how = !where || !strcmp(where, "In Place") ? ARCHIVE_IN_PLACE : !strcmp(where, "RAM, compressed") ? ARCHIVE_RAM_COMPRESSED
+		: !strcmp(where, "Storage") ? ARCHIVE_STORAGE : ARCHIVE_RAM;
+	const char* folder = NULL;
+	if (how == ARCHIVE_STORAGE && !environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &folder)) {
+		folder = NULL;
+	}
+	struct Archive* const opened = archiveOpen(path, how, folder, discError, sizeof(discError));
+	if (opened) {
+		char text[512];
+		archiveDescribe(opened, text, sizeof(text));
+		struct retro_message message = { text, 600 };
+		environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+		if (log_cb) {
+			log_cb(RETRO_LOG_INFO, "arqJAG: %s\n", text);
+		}
+	}
+	return opened;
+}
+
+static void closeDisc(void) {
+	if (disc) {
+		discClose(disc);
+		disc = NULL;
+	}
+	archiveClose(listedArchive);
+	listedArchive = NULL;
+}
+
 static bool openDisc(int index) {
-	char entry[4096];
-	const char* image = gamePath;
-	if (arqHasExtension(gamePath, "m3u")) {
-		if (!m3uEntry(gamePath, index, entry, sizeof(entry))) {
+	char image[8300];
+	snprintf(image, sizeof(image), "%s", imagePath);
+	if (arqHasExtension(imagePath, "m3u") && !m3uEntry(imagePath, index, image, sizeof(image))) {
+		snprintf(discError, sizeof(discError), "the list of discs couldn't be read");
+		return false;
+	}
+	if (archiveIs(image)) {
+		listedArchive = openArchive(image);
+		if (!listedArchive) {
 			return false;
 		}
-		image = entry;
+		snprintf(image, sizeof(image), "%s", archiveImage(listedArchive));
 	}
-	disc = discOpen(image);
+	// (the other images Arqulators reads hold, or are read as, one session: docs/OPEN-QUESTIONS.md, 38)
+	bool const sessions = arqHasExtension(image, "cue") || arqHasExtension(image, "chd");
+	disc = sessions ? discOpen(image) : NULL;
 	if (!disc) {
+		snprintf(discError, sizeof(discError), sessions ? "the disc image couldn't be opened: it or one of its files is missing or damaged"
+			: "a Jaguar CD opens from a .cue or .chd, or an .m3u or archive of them");
+		closeDisc();
 		return false;
 	}
 	readToc(image);
@@ -720,12 +813,14 @@ static bool setEject(bool eject) {
 	lidOpen = eject;
 	if (eject) {
 		cdLid(true);
-		discClose(disc);
-		disc = NULL;
+		closeDisc();
 		memset(&jagCdToc, 0, sizeof(jagCdToc));
 		gaps = 0;
 	} else {
-		openDisc(discIndex);  // none, if it can't be read
+		// none, if it can't be read (or none was chosen)
+		if (discIndex < discs && !openDisc(discIndex)) {
+			arqLoadError(environ_cb, log_cb, "arqJAG", "%s", discError);
+		}
 		cdLid(false);
 	}
 	return true;
@@ -762,20 +857,20 @@ static bool addImage(void) {
 	return false;
 }
 
-static bool imagePath(unsigned index, char* path, size_t size) {
+static bool getImagePath(unsigned index, char* path, size_t size) {
 	if (index >= (unsigned) discs || !gamePath[0]) {
 		return false;
 	}
-	if (!arqHasExtension(gamePath, "m3u")) {
+	if (!arqHasExtension(imagePath, "m3u")) {
 		snprintf(path, size, "%s", gamePath);
 		return true;
 	}
-	return m3uEntry(gamePath, (int) index, path, size);
+	return m3uEntry(imagePath, (int) index, path, size);
 }
 
 static void giveDiscControl(retro_environment_t cb) {
 	static struct retro_disk_control_ext_callback discControl = {
-		setEject, getEject, getImageIndex, setImageIndex, getNumImages, replaceImage, addImage, NULL, imagePath, NULL,
+		setEject, getEject, getImageIndex, setImageIndex, getNumImages, replaceImage, addImage, NULL, getImagePath, NULL,
 	};
 	if (!cb(RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE, &discControl)) {
 		static struct retro_disk_control_callback plain = {
@@ -858,6 +953,60 @@ static void describeMemory(void) {
 	environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &map);
 }
 
+static bool isDisc(const char* path) {
+	return arqHasExtension(path, "cue") || arqHasExtension(path, "chd") || arqHasExtension(path, "m3u");
+}
+
+// What a cartridge or program is called in an archive (or .bin, when no disc image is there too).
+#define CARTRIDGES "j64|jag|rom|abs|cof|prg"
+
+// The first file in an archive, by name, with one of the extensions ("j64|jag"): RetroArch's choice.
+static bool archiveFirst(const char* path, const char* extensions, char* name, size_t size) {
+	struct string_list* const list = file_archive_get_file_list(path, extensions);
+	const char* first = NULL;
+	for (size_t i = 0; list && i < list->size; i++) {
+		if (!first || strcasecmp(list->elems[i].data, first) < 0) {
+			first = list->elems[i].data;
+		}
+	}
+	bool const found = first != NULL;
+	if (found) {
+		snprintf(name, size, "%s", first);
+	}
+	string_list_free(list);
+	return found;
+}
+
+// A cartridge or program in an archive, with a patch beside the archive applied.
+static uint8_t* readArchived(const char* path, const char* member, size_t* size) {
+	char named[8300];
+	snprintf(named, sizeof(named), "%s#%s", path, member);
+	void* data = NULL;
+	int64_t length = 0;
+	if (!file_archive_compressed_read(named, &data, NULL, &length) || length <= 0) {
+		free(data);
+		return NULL;
+	}
+	// (a damaged .7z isn't read, but a damaged .zip is, as it comes)
+	if (arqCrc32(data, (size_t) length) != file_archive_get_file_crc32(named)) {
+		free(data);
+		return NULL;
+	}
+	*size = (size_t) length;
+	char patch[256];
+	if (patchGame(named, &data, size, patch, sizeof(patch)) < 0) {
+		arqLoadError(environ_cb, log_cb, "arqJAG", "the patch %s doesn't fit this game, which runs unpatched", patch);
+	}
+	return data;
+}
+
+// For the app's achievements (app/hooks.c): the cartridge the core took from an archive, read again.
+uint8_t* arqJagArchived(const char* path, size_t* size) {
+	char member[4096];
+	return archiveIs(path) && (archiveFirst(path, CARTRIDGES, member, sizeof(member)) || archiveFirst(path, "bin", member, sizeof(member)))
+		? readArchived(path, member, size) : NULL;
+}
+
 bool retro_load_game(const struct retro_game_info* game) {
 	if (!game || !game->path) {
 		return false;
@@ -876,32 +1025,68 @@ bool retro_load_game(const struct retro_game_info* game) {
 	jagCdRead = NULL;
 	memset(&jagCdToc, 0, sizeof(jagCdToc));
 	size_t size = 0;
-	uint8_t* data;
+	uint8_t* data = NULL;
 	discs = discIndex = 0;
 	lidOpen = false;
-	if (arqHasExtension(path, "cue") || arqHasExtension(path, "chd") || arqHasExtension(path, "m3u")) {
+	snprintf(gamePath, sizeof(gamePath), "%s", path);
+	snprintf(imagePath, sizeof(imagePath), "%s", path);
+	// An archive holds a cartridge or a disc. Its .bin is a cartridge only when no disc image is there too,
+	// as a disc's tracks are .bin files beside its cue sheet.
+	char packed[4096], member[4096];
+	const char* const named = inArchive(path, packed, sizeof(packed));
+	if (named && !game->data) {
+		snprintf(member, sizeof(member), "%s", named);
+		bool cartridge = *member ? !isDisc(member) : archiveFirst(packed, CARTRIDGES, member, sizeof(member));
+		if (!cartridge) {
+			archive = openArchive(packed);
+			if (archive) {
+				snprintf(imagePath, sizeof(imagePath), "%s", archiveImage(archive));
+				// (a file the frontend named, where the archive's files are read by name)
+				if (*named && (archiveMode(archive) == ARCHIVE_IN_PLACE || archiveMode(archive) == ARCHIVE_RAM_COMPRESSED)) {
+					snprintf(imagePath, sizeof(imagePath), "%s", path);
+				}
+			} else if (*named || !(cartridge = archiveFirst(packed, "bin", member, sizeof(member)))) {
+				arqLoadError(environ_cb, log_cb, "arqJAG", "%s", discError);
+				return false;
+			}
+		}
+		if (cartridge && !(data = readArchived(packed, member, &size))) {
+			arqLoadError(environ_cb, log_cb, "arqJAG", "the game couldn't be read from its archive, which may be damaged");
+			return false;
+		}
+	}
+	if (archive || (!named && isDisc(path))) {
 		// A disc: the CD unit, with its own ROM where a cartridge would be.
 		data = arqSystemFile(environ_cb, "jagcd.rom", &size);
 		if (!data) {
 			arqLoadError(environ_cb, log_cb, "arqJAG", "a Jaguar CD disc needs the CD unit's ROM, jagcd.rom, in the system folder");
+			retro_unload_game();
 			return false;
 		}
-		snprintf(gamePath, sizeof(gamePath), "%s", path);
 		discs = 1;
-		if (arqHasExtension(path, "m3u")) {
-			char entry[4096];
-			for (discs = 0; m3uEntry(path, discs, entry, sizeof(entry)); discs++) {
+		if (arqHasExtension(imagePath, "m3u")) {
+			char entry[8300];
+			for (discs = 0; m3uEntry(imagePath, discs, entry, sizeof(entry)); discs++) {
 			}
 		}
-		if (!discs || !openDisc(0)) {
+		if (!openDisc(0)) {
 			free(data);
-			arqLoadError(environ_cb, log_cb, "arqJAG", "the disc image couldn't be opened");
+			arqLoadError(environ_cb, log_cb, "arqJAG", "%s", discError);
+			retro_unload_game();
 			return false;
 		}
 		jagCdRead = readSector;
 		jag.cd.present = 1;
-	} else {
-		data = arqReadFile(path, &size);
+	} else if (!data) {
+		if (game->data && game->size) {
+			data = malloc(game->size);
+			size = game->size;
+			if (data) {
+				memcpy(data, game->data, size);
+			}
+		} else {
+			data = arqReadFile(path, &size);
+		}
 		if (!data) {
 			arqLoadError(environ_cb, log_cb, "arqJAG", "the file couldn't be read");
 			return false;
@@ -980,10 +1165,9 @@ void retro_unload_game(void) {
 	retro_cheat_reset();
 	jagCdRead = NULL;
 	jag.cd.present = 0;
-	if (disc) {
-		discClose(disc);
-		disc = NULL;
-	}
+	closeDisc();
+	archiveClose(archive);
+	archive = NULL;
 	jagSetBios(NULL);
 	free(bootRom);
 	bootRom = NULL;
