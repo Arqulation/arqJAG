@@ -1064,7 +1064,8 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 	RISC_NAME(JitNext) = e->p;
 	b->code = (const void*) entry;
 	RISC_NAME(Go)[(start - RISC_RAM_BASE) >> 1] = b->idle ? NULL : b->code;
-	if (!(jumpAt && jumpTo <= start && jumpAt - jumpTo <= SPAN_BYTES && !b->idle)) {
+	// (One to below the RAM is no loop here.)
+	if (!(jumpAt && jumpTo >= RISC_RAM_BASE && jumpTo <= start && jumpAt - jumpTo <= SPAN_BYTES && !b->idle)) {
 		jumpTo = jumpAt = 0;
 	}
 	RISC_NAME(JitSetAside)(start, reach, b, jumpTo, jumpAt);
