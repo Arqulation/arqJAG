@@ -123,8 +123,10 @@ static void RISC_NAME(JitUnlink)(a64ins* site) {
 #elif defined(__arm__)
 	a64_unlink(site);
 #else
+	codeMemWrite();
 	*site = 0xD503201F;
-	__builtin___clear_cache((char*) site, (char*) (site + 1));
+	codeMemRun();
+	codeMemFlush((char*) site, (char*) (site + 1));
 #endif
 }
 
@@ -884,6 +886,7 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 			RISC_NAME(JitOff) = true;
 			return false;
 		}
+		codeMemWrite();
 		// One instruction short of the end: a branch emitted once the code is out of room is where the
 		// room ends, and is still patched (the block is then dropped).
 		RISC_NAME(JitEnd) = RISC_NAME(JitCode) + JIT_CODE / sizeof(a64ins) - 1;
@@ -917,12 +920,14 @@ static bool RISC_NAME(JitCompile)(u32 start, struct RISC_NAME(JitBlock)* b) {
 		a64_ldp_x_post(&t, 29, 30, SP, 96);
 		a64_ret(&t);
 #endif
-		__builtin___clear_cache((char*) RISC_NAME(JitCode), (char*) t.p);
+		codeMemRun();
+		codeMemFlush((char*) RISC_NAME(JitCode), (char*) t.p);
 		RISC_NAME(JitEnter) = (void (*)(struct Risc*, u64, const void*)) (void*) RISC_NAME(JitCode);
 		RISC_NAME(JitBase) = RISC_NAME(JitNext) = t.p;
 	}
 	u32 const last = RISC_RAM_BASE + RISC_RAM_SIZE;
 	// The multiply flag may be set from before the block: its first instruction clears it.
+	codeMemWrite();
 	JX x = { .e = { .p = RISC_NAME(JitNext), .end = RISC_NAME(JitEnd) }, .mac = true };
 	struct A64* e = &x.e;
 	a64ins* const begin = e->p;
@@ -1084,6 +1089,7 @@ again:
 		ended = true;
 	}
 	if (pc == start) {
+		codeMemRun();
 		return false;
 	}
 	// The end of the run: on into the block after it.
@@ -1117,9 +1123,11 @@ again:
 		// Out of room: everything is dropped, and this block compiled again (JitRun).
 		RISC_NAME(JitFull) = true;
 		RISC_NAME(JitDirty) = true;
+		codeMemRun();
 		return false;
 	}
-	__builtin___clear_cache((char*) begin, (char*) e->p);
+	codeMemRun();
+	codeMemFlush((char*) begin, (char*) e->p);
 	RISC_NAME(JitNext) = e->p;
 	b->code = (const void*) entry;
 	RISC_NAME(Go)[(start - RISC_RAM_BASE) >> 1] = b->idle ? NULL : b->code;
