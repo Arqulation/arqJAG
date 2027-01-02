@@ -341,6 +341,8 @@ void jagLinkReceive(const struct JagLinkChar* chars, u32 count);
 
 // jag.c
 void jagInit(void);
+// Gives back what jagInit and jagLoad allocated; jagInit starts again.
+void jagFree(void);
 // A cartridge image, or a program for RAM (an .abs, .cof or JagServer file, or plain code for 0x4000);
 // the data is copied. NULL: no cartridge (the CD unit's own).
 bool jagLoad(const u8* data, size_t size);

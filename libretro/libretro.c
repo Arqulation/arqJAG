@@ -367,6 +367,7 @@ void retro_init(void) {
 }
 
 void retro_deinit(void) {
+	jagFree();
 }
 
 unsigned retro_api_version(void) {
