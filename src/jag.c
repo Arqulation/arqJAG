@@ -426,6 +426,20 @@ void jagInit(void) {
 	jagSetEeprom(6);
 }
 
+static void unload(void);
+
+void jagFree(void) {
+	unload();
+	jagHiRes = false;
+	hiRec = NULL;
+	free(hiRecStore);
+	hiRecStore = NULL;
+	free(jagVideoHi);
+	jagVideoHi = NULL;
+	free(jagVideo);
+	jagVideo = NULL;
+}
+
 u32 jagProgramCrc(void) {
 	if (romImage && romImageSize > 0x2000) {
 		u32 const size = romImageSize - 0x2000;
